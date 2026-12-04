@@ -120,7 +120,8 @@ function makeSnapshot(identity, detail, now = () => new Date()) {
   const projectId = detail.projectId == null ? null : id(detail.projectId);
   const payload = cleanJson(detail.payload);
   if (!record(payload)) fail("INVALID_JSON");
-  if (payload.is_temporary === true || payload.is_ephemeral === true || payload.history_off === true) fail("TEMPORARY_OR_UNKNOWN");
+  if (payload.is_temporary_chat === true || payload.is_do_not_remember === true || payload.is_temporary === true ||
+      payload.is_ephemeral === true || payload.history_off === true) fail("TEMPORARY_OR_UNKNOWN");
   if (typeof payload.gizmo_id === "string" && payload.gizmo_id.startsWith("g-p-") &&
       payload.gizmo_id !== projectId) fail("PROJECT_MISMATCH");
   validateTree(payload, conversationId);
