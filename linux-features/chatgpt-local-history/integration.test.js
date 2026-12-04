@@ -135,7 +135,7 @@ function renderer(t, options = {}) {
       args.assertRequestCurrent();
       return route.endsWith("/stream_status") ? { status: options.status ?? "COMPLETE" } : conversation(options.payload);
     } },
-    notify: (ok, code) => notices.push({ ok, code }),
+    notify: (ok, code, stage) => notices.push(stage ? { ok, code, stage } : { ok, code }),
   };
   return { ...f, input, routes, notices, watchers,
     switchRenderer: next => { owner = next; for (const fn of [...watchers]) fn({ get: key => owner[key] }); } };
@@ -204,4 +204,36 @@ test("патч main отклоняет неоднозначный и непол�
   assert.throws(() => applyMain(source + source), /expected one/);
   assert.throws(() => applyMain(source.replace("isTrustedIpcEvent", "other")), /expected one/);
   assert.throws(() => applyMain("/*communityLocalHistoryMainV1*/"), /partial/);
+});
+
+test("ошибки запросов показывают этап и HTTP-код без исходных данных", async t => {
+  const f = renderer(t);
+  f.input.request.safeGet = async () => { throw Object.assign(new Error("секрет"), { responseStatus: 403 }); };
+  assert.equal(await saveSelectedChat(f.input), false);
+  assert.deepEqual(f.notices, [{ ok: false, code: "HTTP_403", stage: "FETCH_HISTORY" }]);
+  assert.equal(f.saved.length, 0);
+});
+
+test("загрузчик фабрики не затеняется локальной переменной меню", async () => {
+  const { applyMenu } = require("./patch.js");
+  const vm = require("node:vm");
+  const source = '({FljZ:(function(e,t,n){let a={jf:1},b={bQ:2},k={cz:3},o={O:()=>false},h={F:()=>false},i={zR:x=>x},q={dk:(_e,x)=>x};function z(e,t){let n,m=null==t.projectId?void 0:e.query.getData(a.jf,t.projectId)??e.get(b.bQ,t.projectId),f=(0,o.O)(t.conversation?.context_scopes,{projectType:m?.gizmo.gizmo_snorlax_type,projectId:t.projectId,lockedProjectId:e.get(k.cz)?.projectId}),y=t.conversation,H="header"===t.surface?y?.context_scopes?.includes("HEALTH")===!0:(0,h.F)(t.conversation?.context_scopes_v2),items=[{id:"archive-chatgpt-conversation"},{id:"locked-chat-action"},{id:"header-actions-separator"},{message:(0,i.zR)({id:"chatgptConversations.sidebar.deleteMenuItem"})}];return items.map(t=>(0,q.dk)(e,t))}e.exports=z})})';
+  const output = applyMenu(source, { identity: "AUTH", request: "REQUEST" });
+  assert.equal(applyMenu(output, {}), output);
+  const loaded = [];
+  const alerts = [];
+  const fakeWindow = { communityLocalHistory: { begin: async () => ({ ok: false, code: "CANCELLED" }) }, alert: value => alerts.push(value) };
+  const ctx = { window: fakeWindow, AbortController, setTimeout, clearTimeout };
+  const factory = vm.runInNewContext(output, ctx).FljZ;
+  const module = { exports: null };
+  factory(module, {}, id => {
+    loaded.push(id);
+    return id === "AUTH" ? { chatGptAuthenticatedAccountId$: "account", chatGptAuthenticatedUserId$: "user" } : { Request: {} };
+  });
+  const scope = { get: key => ({ account: "a", user: "u" })[key], watch: () => () => {} };
+  const menu = module.exports(scope, { surface: "sidebar", conversationId: "chat-1", conversation: { id: "chat-1" } });
+  menu.find(item => item.id === "community-save-local-chat").onSelect();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(loaded, ["AUTH", "REQUEST"]);
+  assert.deepEqual(alerts, []);
 });

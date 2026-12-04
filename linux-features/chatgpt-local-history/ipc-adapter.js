@@ -46,6 +46,7 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
         event.sender.isDestroyed() || !event.sender.getURL().startsWith("app://-/")) model.fail("UNTRUSTED_WINDOW");
     const context = contextFor(event.sender);
     if (!context) model.fail("UNTRUSTED_WINDOW");
+    if (typeof context.getAppServerClient !== "function") model.fail("AUTH_UNAVAILABLE");
     const client = context.getAppServerClient();
     if (!client || typeof client.captureRequestLifetime !== "function" ||
         typeof client.getAuthenticatedPrincipal !== "function" ||
@@ -136,8 +137,11 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
         "ACCOUNT_CHANGED", "EXPIRED_SELECTION", "ARCHIVE_BUSY", "UNTRUSTED_WINDOW", "AUTH_UNAVAILABLE",
         "INVALID_SELECTION", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "PAYLOAD_LIMIT", "PARTIAL_HISTORY",
         "STREAMING_OR_UNKNOWN", "TEMPORARY_OR_UNKNOWN", "UNSAFE_DIRECTORY", "UNSAFE_FILE", "ARCHIVE_INTEGRITY",
-        "ENOSPC", "EACCES", "EDQUOT",
-      ].includes(code) ? code : "SAVE_FAILED" };
+        "ENOSPC", "EACCES", "EDQUOT", "INVALID_TREE", "INVALID_NODE", "INVALID_MESSAGE",
+        "BROKEN_PARENT", "BROKEN_CHILD", "DUPLICATE_CHILD", "TREE_CYCLE", "DISCONNECTED_TREE",
+        "CONVERSATION_MISMATCH", "INVALID_ID", "INVALID_JSON", "INVALID_SNAPSHOT", "EPERM", "EROFS",
+      ].includes(code) ? code : error?.name === "AbortError" ? "ACCOUNT_CHANGED" : "SAVE_FAILED",
+        stage: operation === "begin" ? "MAIN_BEGIN" : operation === "commit" ? "MAIN_COMMIT" : "MAIN_IPC" };
     }
   }
 

@@ -11,7 +11,8 @@ const { CHANNEL } = require("./ipc-adapter.js");
 const ID = "[A-Za-z_$][\\w$]*";
 const MAIN = "communityLocalHistoryMainV1";
 const PRELOAD = "communityLocalHistoryPreloadV1";
-const MENU = "communityLocalHistoryMenuV1";
+const MENU = "communityLocalHistoryMenuV2";
+const DEPENDENCIES = "communityLocalHistoryDependenciesV2";
 const MENU_NEEDLES = ['id:"archive-chatgpt-conversation"', 'id:"locked-chat-action"', '"header-actions-separator"', 'chatgptConversations.sidebar.deleteMenuItem'];
 const MAIN_NEEDLES = ["getContextForWebContents:", "isTrustedIpcEvent:", "requestDevRelaunch:", "captureRequestLifetime()", "getCachedAuthenticatedPrincipal()"];
 
@@ -125,30 +126,36 @@ function menuContract(source) {
     "\\.dk\\)\\(" + escapeRegExp(scope) + ",\\2\\)\\)$", "g"))], "menu result");
   const factory = factoryAt(source, match.index);
   if (end > factory.end) throw Error("Local history: menu exceeds module");
-  return { ...match.groups, health, intl, items: ret.groups.items, require: factory.require, insert: open + 1 + ret.index };
+  return { ...match.groups, health, intl, items: ret.groups.items, require: factory.require,
+    insert: open + 1 + ret.index, factoryEnd: factory.end };
 }
 
 function applyMenu(source, modules) {
   if (source.includes(MENU)) {
-    if (count(source, MENU) !== 1 || count(source, '"community-save-local-chat"') !== 1) throw Error("Local history: partial menu patch");
+    if (count(source, MENU) !== 1 || count(source, DEPENDENCIES) !== 2 || count(source, '"community-save-local-chat"') !== 1) throw Error("Local history: partial menu patch");
     return source;
   }
+  if (source.includes("communityLocalHistoryMenuV1") || source.includes(DEPENDENCIES)) throw Error("Local history: stale menu patch");
   const c = menuContract(source);
   const { scope, props, locked, health, intl, items, require: req } = c;
-  const notice = "(ok,code)=>window.alert((ok?'Локальная история: ':'Не удалось сохранить чат: ')+({" +
+  const notice = "(ok,code,stage)=>window.alert((ok?'Локальная история: ':'Не удалось сохранить чат: ')+({" +
     "SAVED:'чат сохранен',UNCHANGED:'чат уже актуален',DERIVED_PENDING:'JSON сохранен, индекс требует восстановления'," +
     "ACCOUNT_CHANGED:'сменился аккаунт',STREAMING_OR_UNKNOWN:'чат еще генерируется или статус неизвестен'," +
     "INELIGIBLE_CHAT:'этот чат не поддерживается',ARCHIVE_BUSY:'другая операция уже выполняется'," +
-    "PAYLOAD_LIMIT:'чат превышает ограничение размера'}[code]??code))";
+    "PAYLOAD_LIMIT:'чат превышает ограничение размера'}[code]??code)+(stage?' ['+stage+']':''))";
   const code = "/*" + MENU + "*/if(!" + locked + "&&!" + health + "&&" + props + ".surface==='sidebar'&&" +
     props + ".conversation?.id===" + props + ".conversationId&&typeof " + props + ".conversationId==='string'&&" +
     "typeof window.communityLocalHistory?.begin==='function')" + items + ".push({id:\"community-save-local-chat\"," +
     "message:(0," + intl + ".zR)({id:'community.localHistory.saveChat',defaultMessage:'Сохранить чат локально'})," +
     "onSelect:()=>{const notify=" + notice + ";try{void (" + saveSelectedChat.toString() + ")({" +
-    "scope:" + scope + ",auth:" + req + "(" + JSON.stringify(modules.identity) + ")," +
-    "request:" + req + "(" + JSON.stringify(modules.request) + ").Request,selection:" + props +
-    ",bridge:window.communityLocalHistory,notify}).catch(()=>notify(false,'SAVE_FAILED'))}catch{notify(false,'SAVE_FAILED')}}});";
-  return source.slice(0, c.insert) + code + source.slice(c.insert);
+    "scope:" + scope + ",..." + DEPENDENCIES + "(),selection:" + props +
+    ",bridge:window.communityLocalHistory,notify}).catch(()=>notify(false,'SAVE_FAILED','RENDERER_TASK'))}catch{notify(false,'SAVE_FAILED','DEPENDENCY_LOAD')}}});";
+  // Загрузчик фабрики может быть затенен локальной переменной меню (в том числе n).
+  // Функция объявляется в лексическом окружении самой фабрики, а не функции меню.
+  const dependencies = ";function " + DEPENDENCIES + "(){return {auth:" + req +
+    "(" + JSON.stringify(modules.identity) + "),request:" + req + "(" + JSON.stringify(modules.request) + ").Request}}";
+  return source.slice(0, c.insert) + code + source.slice(c.insert, c.factoryEnd) +
+    dependencies + source.slice(c.factoryEnd);
 }
 
 function planPatches(appDir, webviewDir = appDir) {
