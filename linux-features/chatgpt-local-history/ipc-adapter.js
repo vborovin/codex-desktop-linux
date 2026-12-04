@@ -3,6 +3,7 @@
 const crypto = require("node:crypto");
 const { ArchiveStore } = require("./archive-store.js");
 const model = require("./archive-model.js");
+const { createBulkService } = require("./bulk-service.js");
 
 const CHANNEL = "community:local-history-v1";
 const TTL = 180000;
@@ -38,9 +39,11 @@ function assertEligible(payload, selection) {
       Object.values(payload.mapping ?? {}).some(node => node?.message?.status === "in_progress")) model.fail("STREAMING_OR_UNKNOWN");
 }
 
-function createHistoryService({ electron, trusted, contextFor, store = new ArchiveStore(), clock = Date.now }) {
+function createHistoryService({ electron, trusted, contextFor, store = new ArchiveStore(), clock = Date.now, workerSource, makeStore, makeAdapter, sleep }) {
   const tickets = new Map();
   let active = false;
+  const bulk = createBulkService({ electron, verifySender, contextFor, manualBusy: () => active || tickets.size > 0,
+    assertEligible, workerSource, makeStore, makeAdapter, clock, sleep });
   function verifySender(event) {
     if (!trusted(event) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame ||
         event.sender.isDestroyed() || !event.sender.getURL().startsWith("app://-/")) model.fail("UNTRUSTED_WINDOW");
@@ -74,7 +77,7 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
   async function begin(event, selection) {
     const client = verifySender(event);
     const chosen = safeSelection(selection);
-    if (active || tickets.size) model.fail("ARCHIVE_BUSY");
+    if (active || tickets.size || bulk.busy()) model.fail("ARCHIVE_BUSY");
     active = true;
     try {
       const lifetime = client.captureRequestLifetime();
@@ -124,7 +127,8 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
 
   async function handle(event, operation, value) {
     try {
-      verifySender(event);
+      const client = verifySender(event);
+      if (["syncStatus", "syncStart", "syncPause", "syncResume", "syncResumeAll", "syncCancel"].includes(operation)) return await bulk.handle(event, client, operation);
       if (operation === "begin") return await begin(event, value);
       if (operation === "commit") return commit(event, value);
       if (operation === "cancel") {
@@ -137,14 +141,16 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
       const code = error?.code;
       return { ok: false, code: [
         "ACCOUNT_CHANGED", "EXPIRED_SELECTION", "ARCHIVE_BUSY", "UNTRUSTED_WINDOW", "AUTH_UNAVAILABLE",
-        "AUTH_LOCAL_ACCESSOR_UNAVAILABLE", "AUTH_LOCAL_CONNECTION_UNAVAILABLE",
+        "AUTH_LOCAL_ACCESSOR_UNAVAILABLE", "AUTH_LOCAL_CONNECTION_UNAVAILABLE", "NO_RESUMABLE_SCAN",
+        "RATE_LIMITED", "ARCHIVE_WORKER_FAILED", "INVALID_OPERATION", "SYNC_ERROR",
         "INVALID_SELECTION", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "PAYLOAD_LIMIT", "PARTIAL_HISTORY",
         "STREAMING_OR_UNKNOWN", "TEMPORARY_OR_UNKNOWN", "UNSAFE_DIRECTORY", "UNSAFE_FILE", "ARCHIVE_INTEGRITY",
         "ENOSPC", "EACCES", "EDQUOT", "INVALID_TREE", "INVALID_NODE", "INVALID_MESSAGE",
         "BROKEN_PARENT", "BROKEN_CHILD", "DUPLICATE_CHILD", "TREE_CYCLE", "DISCONNECTED_TREE",
         "CONVERSATION_MISMATCH", "INVALID_ID", "INVALID_JSON", "INVALID_SNAPSHOT", "EPERM", "EROFS",
       ].includes(code) ? code : error?.name === "AbortError" ? "ACCOUNT_CHANGED" : "SAVE_FAILED",
-        stage: operation === "begin" ? "MAIN_BEGIN" : operation === "commit" ? "MAIN_COMMIT" : "MAIN_IPC" };
+        stage: operation === "begin" ? "MAIN_BEGIN" : operation === "commit" ? "MAIN_COMMIT" :
+          typeof operation === "string" && operation.startsWith("sync") ? "MAIN_SYNC" : "MAIN_IPC" };
     }
   }
 

@@ -1,7 +1,7 @@
 {
   "id": "chatgpt-local-history",
-  "title": "ChatGPT local history (manual pilot)",
-  "description": "Save a selected cloud chat to a private local JSON and Markdown archive after explicit confirmation. No background sync.",
+  "title": "ChatGPT local history (manual sync)",
+  "description": "Save selected chats or explicitly start a resumable local archive sync with projects and progress. No periodic background sync.",
   "defaultEnabled": false,
   "entrypoints": {
     "patchDescriptors": "./patch.js"

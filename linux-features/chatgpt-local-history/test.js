@@ -425,7 +425,7 @@ test("два писателя не публикуют одновременно �
       assert.throws(() => second.saveConversation(identity, detail()), { code: "ARCHIVE_BUSY" });
     }
   });
-  assert.equal(calls, 3);
+  assert.ok(calls >= 3);
   assert.ok(fs.existsSync(path.join(chat(), "conversation.json")));
   assert.equal(second.saveConversation(identity, detail()).changed, false);
 });

@@ -296,7 +296,7 @@ requirements, known limitations, configuration, and tests.
 | `browser-proxy` | Pass explicit proxy settings to Browser Use network helpers | [Docs](linux-features/browser-proxy/README.md) |
 | `chatgpt-dil-markdown-fallback` | Show saved Markdown when an interactive ChatGPT reply cannot render | [Docs](linux-features/chatgpt-dil-markdown-fallback/README.md) |
 | `chatgpt-dots-any-country` | Keep ChatGPT Dots entry points visible when the account response is country-gated | [Docs](linux-features/chatgpt-dots-any-country/README.md) |
-| `chatgpt-local-history` | Experimental manual save of selected cloud chats to a private local JSON / Markdown archive after confirmation | [Docs](linux-features/chatgpt-local-history/README.md) |
+| `chatgpt-local-history` | Experimental local JSON / Markdown archive of cloud chats, with manual save and explicitly started resumable sync | [Docs](linux-features/chatgpt-local-history/README.md) |
 | `chatgpt-sidebar-separate-history` | Default the ChatGPT history filter to Chat and remember Chat / Work / All selections | [Docs](linux-features/chatgpt-sidebar-separate-history/README.md) |
 | `chronicle-skysight` | Opt-in Linux desktop activity memory and restricted Skysight MCP tools | [Docs](linux-features/chronicle-skysight/README.md) |
 | `codex-micro` | Work Louder Codex Micro hotplug and hidraw policy using upstream `node-hid` | [Docs](linux-features/codex-micro/README.md) |

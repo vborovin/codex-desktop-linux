@@ -203,7 +203,7 @@ test("патч main отклоняет неоднозначный и непол�
   assert.equal(applyMain(output), output);
   assert.throws(() => applyMain(source + source), /expected one/);
   assert.throws(() => applyMain(source.replace("isTrustedIpcEvent", "other")), /expected one/);
-  assert.throws(() => applyMain("/*communityLocalHistoryMainV1*/"), /partial/);
+  assert.throws(() => applyMain("/*communityLocalHistoryMainV4*/"), /partial/);
 });
 
 test("ошибки запросов показывают этап и HTTP-код без исходных данных", async t => {

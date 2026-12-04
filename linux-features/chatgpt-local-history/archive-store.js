@@ -152,7 +152,7 @@ class ArchiveStore {
     return saved ? { exists: true, revision: saved.snapshot.revision, projectId: saved.snapshot.projectId } : { exists: false, revision: null, projectId: null };
   }
 
-  derive(saved) {
+  derive(saved, assertCurrent = () => {}) {
     const { dir, bytes, snapshot } = saved;
     const digest = m.hash(bytes);
     const meta = {
@@ -162,9 +162,10 @@ class ArchiveStore {
     };
     const markdown = m.renderMarkdown(snapshot, digest);
     for (const [name, content] of [["conversation.md", markdown], ["metadata.json", json(meta)]]) {
+      assertCurrent();
       const file = path.join(dir, name);
       const old = readFile(file);
-      if (!old || !old.equals(Buffer.from(content))) atomicWrite(file, content);
+      if (!old || !old.equals(Buffer.from(content))) atomicWrite(file, content, assertCurrent);
     }
     return meta;
   }
@@ -180,22 +181,24 @@ class ArchiveStore {
     return value;
   }
 
-  writeIndex(context, index) {
+  writeIndex(context, index, assertCurrent = () => {}) {
     const file = path.join(context.account, "index.json");
     const bytes = json(index);
     const old = readFile(file);
-    if (!old || !old.equals(Buffer.from(bytes))) atomicWrite(file, bytes);
+    if (!old || !old.equals(Buffer.from(bytes))) atomicWrite(file, bytes, assertCurrent);
   }
 
-  rebuild(context) {
+  rebuild(context, assertCurrent = () => {}) {
     const index = { schemaVersion: m.SCHEMA_VERSION, identityKey: context.key,
       conversations: Object.create(null), projects: Object.create(null) };
     for (const key of fs.readdirSync(path.join(context.account, "conversations")).sort()) {
+      assertCurrent();
       if (!/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ARCHIVE_ENTRY");
       const saved = this.readSnapshot(context, key);
-      if (saved) index.conversations[key] = this.derive(saved);
+      if (saved) index.conversations[key] = this.derive(saved, assertCurrent);
     }
     for (const key of fs.readdirSync(path.join(context.account, "projects")).sort()) {
+      assertCurrent();
       if (!/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ARCHIVE_ENTRY");
       const dir = path.join(context.account, "projects", key);
       ensureDirectory(dir, true);
@@ -206,20 +209,23 @@ class ArchiveStore {
           project.identityKey !== context.key || m.hash(m.id(project.projectId)) !== key) m.fail("INVALID_PROJECT");
       index.projects[key] = project;
     }
-    this.writeIndex(context, index);
+    this.writeIndex(context, index, assertCurrent);
     return index;
   }
 
-  recover(identity) {
+  recover(identity, assertCurrent = () => {}) {
+    assertCurrent();
     return this.withLock(identity, context => {
-      const index = this.rebuild(context);
+      const index = this.rebuild(context, assertCurrent);
       return { conversations: Object.keys(index.conversations).length, projects: Object.keys(index.projects).length };
     });
   }
 
   saveConversation(identity, detail, assertCurrent = () => {}) {
     assertCurrent();
-    const snapshot = m.makeSnapshot(identity, detail, this.now);
+    let snapshot;
+    try { snapshot = m.makeSnapshot(identity, detail, this.now); }
+    catch (error) { error.archiveInput = true; throw error; }
     return this.withLock(identity, context => {
       const key = m.hash(snapshot.conversationId);
       const previous = this.readSnapshot(context, key);
@@ -231,10 +237,10 @@ class ArchiveStore {
       if (changed) atomicWrite(path.join(dir, "conversation.json"), bytes, assertCurrent);
       // После публикации JSON ошибки представлений не отменяют каноническую запись.
       try {
-        const meta = this.derive({ dir, bytes, snapshot: changed ? snapshot : previous.snapshot });
-        const index = this.readIndex(context) ?? this.rebuild(context);
+        const meta = this.derive({ dir, bytes, snapshot: changed ? snapshot : previous.snapshot }, assertCurrent);
+        const index = this.readIndex(context) ?? this.rebuild(context, assertCurrent);
         index.conversations[key] = meta;
-        this.writeIndex(context, index);
+        this.writeIndex(context, index, assertCurrent);
         return { changed, derivedReady: true };
       } catch {
         return { changed, derivedReady: false };
@@ -256,9 +262,9 @@ class ArchiveStore {
       assertCurrent();
       if (changed) atomicWrite(file, bytes, assertCurrent);
       try {
-        const index = this.readIndex(context) ?? this.rebuild(context);
+        const index = this.readIndex(context) ?? this.rebuild(context, assertCurrent);
         index.projects[key] = value;
-        this.writeIndex(context, index);
+        this.writeIndex(context, index, assertCurrent);
         return { changed, derivedReady: true };
       } catch { return { changed, derivedReady: false }; }
     });

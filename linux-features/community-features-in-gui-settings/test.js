@@ -1285,3 +1285,20 @@ test("Gentoo source rebuilds refresh the ASAR catalog without persisting a build
   assert.equal(second.features.find(feature => feature.id === "plain").subfeatures[0].enabled, false);
   assert.equal(second.features.some(feature => feature.origin === "local"), false);
 });
+
+test("local history General panel composes with the community catalog in build order", t => {
+  const { applySettings } = require("../chatgpt-local-history/patch.js");
+  const f = fixture(t);
+  const original = fs.readFileSync(f.target, "utf8");
+  const history = applySettings(original);
+  assert.notEqual(history, original);
+  assert.equal(applySettings(history), history);
+  fs.writeFileSync(f.target, history);
+  assert.equal(applySettingsPatch(f.app, f.context).changed, true);
+  const combined = fs.readFileSync(f.target, "utf8");
+  assert.ok(combined.includes("communityLocalHistorySettingsV4"));
+  assert.ok(combined.includes(UI));
+  assert.equal(applySettings(combined), combined);
+  assert.equal(applySettingsPatch(f.app, f.context).changed, false);
+  assert.throws(() => applySettings(original.replace('slug:"general-settings"', 'slug:"other"')), /contract missing/);
+});

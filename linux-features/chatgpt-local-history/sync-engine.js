@@ -13,7 +13,7 @@ const statusCodes = new Set([
   "INVALID_TREE", "INVALID_NODE", "INVALID_MESSAGE", "BROKEN_PARENT", "BROKEN_CHILD",
   "DUPLICATE_CHILD", "TREE_CYCLE", "DISCONNECTED_TREE", "CONVERSATION_MISMATCH",
   "PARTIAL_HISTORY", "PROJECT_MISMATCH", "INVALID_JSON", "TEMPORARY_OR_UNKNOWN",
-  "STREAMING_OR_UNKNOWN", "EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EROFS",
+  "STREAMING_OR_UNKNOWN", "INELIGIBLE_CHAT", "INVALID_RESPONSE", "AUTH_UNAVAILABLE", "ARCHIVE_WORKER_FAILED", "EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EROFS",
 ]);
 function safeCode(error) {
   return statusCodes.has(error?.code) ? error.code : "SYNC_ERROR";
@@ -31,7 +31,7 @@ function positive(value, name) {
 function blankStatus() {
   return { state: "idle", pages: 0, listed: 0, projects: 0, fetched: 0,
     saved: 0, unchanged: 0, revisionSkipped: 0, skipped: 0, derivedErrors: 0,
-    listGaps: 0, scanFinished: false, verifiedComplete: false, lastError: null,
+    listGaps: 0, excluded: 0, processed: 0, skipReasons: {}, scanFinished: false, verifiedComplete: false, lastError: null,
     retryAt: null, lastSuccessfulAt: null };
 }
 
@@ -60,6 +60,7 @@ class SyncEngine {
     this.statusKey = null;
     this.plan = null;
     this.running = false;
+    this.pauseRequested = false;
     this.enabled = false;
     this.controller = null;
     this.lastRequestAt = -Infinity;
@@ -77,7 +78,16 @@ class SyncEngine {
           lastError: this.enabled ? "ACCOUNT_CHANGED" : null };
       }
     }
-    return { ...this.status };
+    return { ...this.status, skipReasons: { ...this.status.skipReasons },
+      running: this.running, pauseRequested: this.pauseRequested };
+  }
+
+  requestPause() { if (this.running) this.pauseRequested = true; }
+
+  skip(code) {
+    this.status.skipped++;
+    const reason = safeCode({ code });
+    this.status.skipReasons[reason] = (this.status.skipReasons[reason] ?? 0) + 1;
   }
 
   enable() {
@@ -244,6 +254,10 @@ class SyncEngine {
         this.mergeChat(plan, item, p.projectId);
       }
     }
+    if (response.excluded !== undefined) {
+      if (!Number.isSafeInteger(response.excluded) || response.excluded < 0 || response.excluded > this.maxRecords) m.fail("INVALID_PAGE");
+      this.status.excluded += response.excluded;
+    }
     this.status.pages++;
     p.seen.add(p.position);
     p.lastPage = pageSignature;
@@ -253,16 +267,17 @@ class SyncEngine {
 
   async fetchOne(plan, item, signal) {
     this.assertCurrent(plan, signal);
-    const previous = await this.store.getRevision(plan.identity, item.id);
-    this.assertCurrent(plan, signal);
-    if (item.revision !== null && previous.exists && previous.revision === item.revision &&
-        !item.ambiguousProject && previous.projectId === item.projectId) {
-      this.status.revisionSkipped++;
+    if (item.ambiguousProject) {
+      this.skip("PROJECT_MISMATCH");
       return;
     }
-    if (item.ambiguousProject) {
-      this.status.skipped++;
-      return;
+    if (item.revision !== null) {
+      const previous = await this.store.getRevision(plan.identity, item.id);
+      this.assertCurrent(plan, signal);
+      if (previous.exists && previous.revision === item.revision && previous.projectId === item.projectId) {
+        this.status.revisionSkipped++;
+        return;
+      }
     }
     let detail;
     try {
@@ -271,20 +286,32 @@ class SyncEngine {
       this.status.fetched++;
     } catch (error) {
       if ([404, 423].includes(httpStatus(error))) {
-        this.status.skipped++;
+        this.skip("INELIGIBLE_CHAT");
+        return;
+      }
+      if (["PARTIAL_HISTORY", "PROJECT_MISMATCH", "INELIGIBLE_CHAT", "STREAMING_OR_UNKNOWN", "PAYLOAD_LIMIT",
+        "TEMPORARY_OR_UNKNOWN"].includes(error?.code)) {
+        this.skip(error.code);
         return;
       }
       throw error;
     }
     if (detail?.conversationId !== item.id) {
-      this.status.skipped++;
+      this.skip("CONVERSATION_MISMATCH");
       return;
     }
-    try { m.makeSnapshot(plan.identity, detail); }
-    catch { this.status.skipped++; return; }
     this.assertCurrent(plan, signal);
     this.status.state = "committing";
-    const result = await this.store.saveConversation(plan.identity, detail, () => this.assertCurrent(plan, signal));
+    let result;
+    try {
+      result = await this.store.saveConversation(plan.identity, detail, () => this.assertCurrent(plan, signal));
+    } catch (error) {
+      this.assertCurrent(plan, signal);
+      if (!error?.archiveInput) throw error;
+      this.skip(error.code);
+      this.status.state = "fetching";
+      return;
+    }
     this.assertCurrent(plan, signal);
     this.status[result.changed ? "saved" : "unchanged"]++;
     if (!result.derivedReady) this.status.derivedErrors++;
@@ -299,6 +326,7 @@ class SyncEngine {
     }
     this.retryAt = null;
     this.running = true;
+    this.pauseRequested = false;
     const controller = new AbortController();
     this.controller = controller;
     const signal = external ? AbortSignal.any([controller.signal, external]) : controller.signal;
@@ -323,15 +351,16 @@ class SyncEngine {
       this.status.lastError = null;
       this.status.retryAt = null;
       this.status.state = plan.phase ? "listing" : "fetching";
-      for (let pages = 0; plan.phase && pages < this.pageBudget; pages++) await this.listPage(plan, signal);
+      for (let pages = 0; plan.phase && !this.pauseRequested && pages < this.pageBudget; pages++) await this.listPage(plan, signal);
       if (plan.phase) {
         this.status.state = "paused";
         return this.getStatus();
       }
       this.status.state = "fetching";
-      for (let count = 0; plan.queueIndex < plan.queue.length && count < this.fetchBudget; count++) {
+      for (let count = 0; plan.queueIndex < plan.queue.length && !this.pauseRequested && count < this.fetchBudget; count++) {
         await this.fetchOne(plan, plan.queue[plan.queueIndex], signal);
         plan.queueIndex++;
+        this.status.processed++;
       }
       if (plan.queueIndex < plan.queue.length) {
         this.status.state = "paused";
@@ -363,6 +392,7 @@ class SyncEngine {
       return this.getStatus();
     } finally {
       this.running = false;
+      this.pauseRequested = false;
       this.controller = null;
       if (!this.plan) {
         this.stopWatching?.();
