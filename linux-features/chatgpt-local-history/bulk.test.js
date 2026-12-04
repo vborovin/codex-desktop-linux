@@ -172,7 +172,7 @@ test("массовая синхронизация: Retry-After нельзя об
   await f.until(value => !value.running);
   assert.equal((await f.call("syncStart")).code, "RATE_LIMITED");
   assert.equal(f.calls.length, count);
-  f.advance(30000);
+  f.advance(60000);
   assert.equal((await f.call("syncStart")).ok, true);
   await f.until(value => !value.running && value.state === "paused");
 });
@@ -308,4 +308,73 @@ test("массовый проход: причины пропусков разл�
   assert.equal(s.lastError,"FETCH_FAILED");
   assert.equal(s.errorStage,"DETAIL");
   assert.doesNotMatch(JSON.stringify(s),/PRIVATE ERROR TEXT/);
+});
+
+
+test("непрерывный проход: 429 соблюдает паузу и замедляет запросы",async t=>{
+  let limited=false;
+  const f=fixture(t,{fetch:async route=>{
+    if(route==="/conversation/chat-10"&&!limited){limited=true;return response({},429,{"Retry-After":"90"});}
+  }});
+  await f.call("syncStart");
+  await f.until(v=>!v.running&&v.state==="paused");
+  await f.call("syncResumeAll");
+  const s=await f.until(v=>!v.running&&v.scanFinished);
+  assert.equal(s.saved,14);
+  assert.equal(s.requestIntervalMs,6000);
+  const calls=f.calls.filter(c=>c.route==="/conversation/chat-10");
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].time-calls[0].time>=90000);
+  const next=f.calls.indexOf(calls[1])+1;
+  assert.ok(f.calls[next].time-calls[1].time>=6000);
+});
+
+test("непрерывный проход: повторный HTTP 500 не зацикливается, чат можно отложить",async t=>{
+  const f=fixture(t,{fetch:async route=>{
+    if(route==="/conversation/chat-10")return response({},500);
+  }});
+  await f.call("syncStart");
+  await f.until(v=>!v.running&&v.state==="paused");
+  await f.call("syncResumeAll");
+  let s=await f.until(v=>!v.running&&v.state==="paused");
+  assert.equal(s.lastError,"HTTP_500");
+  assert.equal(s.processed,10);
+  assert.equal(s.requestIntervalMs,24000);
+  const calls=f.calls.filter(c=>c.route==="/conversation/chat-10");
+  assert.equal(calls.length,3);
+  assert.ok(calls[1].time-calls[0].time>=30000);
+  assert.ok(calls[2].time-calls[1].time>=60000);
+  assert.equal((await f.call("syncDefer")).ok,true);
+  await f.call("syncResumeAll");
+  s=await f.until(v=>!v.running&&v.scanFinished);
+  assert.equal(s.deferred,1);
+  assert.equal(s.saved,13);
+  assert.equal(s.skipReasons.DEFERRED_SERVER_ERROR,1);
+});
+
+test("отложить нельзя беседу при ограничении частоты или отказе доступа",async t=>{
+  const f=fixture(t,{fetch:async route=>{
+    if(route==="/conversation/chat-0")return response({},429,{"Retry-After":"60"});
+  }});
+  await f.call("syncStart");
+  await f.until(v=>!v.running&&v.state==="paused");
+  f.advance(60000);
+  assert.equal((await f.call("syncDefer")).ok,false);
+  assert.equal((await f.call("syncStatus")).status.processed,0);
+});
+
+
+test("Retry-After при HTTP 503 соблюдается при автоматическом повторе",async t=>{
+  let failed=false;
+  const f=fixture(t,{fetch:async route=>{
+    if(route==="/conversation/chat-10"&&!failed){failed=true;return response({},503,{"Retry-After":"120"});}
+  }});
+  await f.call("syncStart");
+  await f.until(v=>!v.running&&v.state==="paused");
+  await f.call("syncResumeAll");
+  const s=await f.until(v=>!v.running&&v.scanFinished);
+  assert.equal(s.saved,14);
+  const calls=f.calls.filter(c=>c.route==="/conversation/chat-10");
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].time-calls[0].time>=120000);
 });

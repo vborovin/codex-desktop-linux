@@ -47,7 +47,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
     ["Страниц", status?.pages], ["Проектов", status?.projects], ["Найдено чатов", status?.listed],
     ["Обработано", status?.processed], ["Записано", status?.saved],
     ["Уже сохранено (без сверки)", status?.alreadyPresent], ["Совпала ревизия", status?.revisionSkipped], ["Без изменений", status?.unchanged],
-    ["Пропущено при записи", status?.skipped], ["Исключено в списках", status?.excluded],
+    ["Пропущено при записи", status?.skipped], ["Отложено из-за сервера", status?.deferred], ["Исключено в списках", status?.excluded],
     ["Ошибки индекса", status?.derivedErrors], ["Пропуски списков", status?.listGaps],
   ];
   async function command(name) {
@@ -66,6 +66,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
   const message = status?.anotherWindow ? "Синхронизацией управляет другое окно." :
     status?.starting ? "Ожидается подтверждение" :
     status?.pauseRequested ? "Пауза после текущей операции" :
+    cooldown && status?.running ? "Ожидание перед автоматическим повтором" :
     status?.scanFinished ? (status.missingOnly ? "Дозагрузка завершена. Актуальность ранее сохраненных снимков не проверялась." : "Проход завершен. Исчерпывающая полнота не подтверждена.") :
     labels[status?.state] ?? "Проверка состояния";
   return h(Section, null,
@@ -99,9 +100,10 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
           action("syncPause", "Пауза", !status?.ownsSession || !status?.running || status?.pauseRequested || pending),
           action("syncResume", "Следующая порция", !canResume || cooldown),
           action("syncResumeAll", "Продолжить до конца", !canResume || cooldown),
+          action("syncDefer", "Отложить проблемный чат", !canResume || cooldown || !/^HTTP_5\d\d$/.test(status?.lastError ?? "") || !["DETAIL","STREAM_STATUS"].includes(status?.errorStage) || !bridge.syncDefer),
           action("syncCancel", "Отменить", !status?.ownsSession || !(status.running || paused) || pending)),
         h("p", { className: "text-xs text-secondary" },
-          "Ручной режим: до 25 страниц и 10 бесед за порцию. После проверки первой порции можно продолжить до конца. Продолжение использует текущую очередь. После перезапуска начинается новая сверка.")
+          "Интервал запросов: " + ((status?.requestIntervalMs ?? 3000)/1000) + " сек. При сбоях интервал увеличивается. В непрерывном режиме до двух автоматических повторов на позиции, не более 12 за запуск продолжения. Отложенные беседы можно дозагрузить позже. После перезапуска начинается новая сверка.")
       )
     ))
   );

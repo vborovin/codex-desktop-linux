@@ -1,6 +1,7 @@
 "use strict";
 
 const m = require("./archive-model.js");
+const { setTimeout: delay } = require("node:timers/promises");
 const { SyncEngine } = require("./sync-engine.js");
 const { createCloudAdapter } = require("./cloud-adapter.js");
 const { createArchiveWorkerStore } = require("./archive-worker.js");
@@ -11,7 +12,7 @@ function matches(a, b) {
 }
 
 function createBulkService({ electron, verifySender, contextFor, manualBusy, assertEligible, workerSource,
-  makeStore = createArchiveWorkerStore, makeAdapter = createCloudAdapter, clock = Date.now, sleep }) {
+  makeStore = createArchiveWorkerStore, makeAdapter = createCloudAdapter, clock = Date.now, sleep = (ms, signal) => delay(ms, undefined, { signal }) }) {
   let session = null;
   let starting = false;
   let cooldown = 0;
@@ -59,6 +60,7 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
     if (!entry || entry.finished || entry.revoked) return;
     entry.revoked = true;
     entry.accountChanged = accountChanged;
+    entry.waitController?.abort();
     entry.store.revoke?.();
     entry.engine.cancel();
     if (accountChanged) entry.engine.status.lastError = "ACCOUNT_CHANGED";
@@ -74,9 +76,28 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
     async function runBatches() {
       let result = await entry.engine.run({ resume, missingOnly: entry.missingOnly });
       cooldown = Math.max(cooldown, result.retryAt ?? 0);
-      while (continuous && !entry.revoked && !entry.pauseRequested &&
-          result.state === "paused" && !result.lastError && result.retryAt === null) {
-        await new Promise(resolve => setImmediate(resolve));
+      let attempts = 0, lastProcessed = result.processed, totalRetries = 0;
+      while (continuous && !entry.revoked && !entry.pauseRequested && result.state === "paused") {
+        if (result.processed > lastProcessed) { attempts = 0; lastProcessed = result.processed; }
+        if (result.lastError) {
+          const retryable = result.lastError === "RATE_LIMITED" || /^HTTP_5\d\d$/.test(result.lastError) ||
+            ["FETCH_FAILED","FETCH_TIMEOUT","BODY_READ_FAILED","HTTP_408"].includes(result.lastError);
+          if (!retryable || attempts >= 2 || totalRetries >= 12) break;
+          attempts++; totalRetries++;
+          const wait = Math.max(result.retryAt ?? 0, clock() + (result.lastError === "RATE_LIMITED" ? 60000 : 30000 * 2 ** (attempts - 1)));
+          // Длительный Retry-After остается ручной паузой, не сокращается.
+          if (wait - clock() > 600000) break;
+          cooldown = Math.max(cooldown, wait);
+          entry.engine.retryAt = wait;
+          entry.engine.status.retryAt = wait;
+          const controller = new AbortController();
+          entry.waitController = controller;
+          try { await sleep(Math.max(0,wait-clock()),controller.signal); }
+          catch (error) { if (!controller.signal.aborted) throw error; }
+          finally { entry.waitController = null; }
+        } else {
+          await new Promise(resolve => setImmediate(resolve));
+        }
         if (entry.revoked || entry.pauseRequested) break;
         assertSession(entry);
         result = await entry.engine.run({ resume: true });
@@ -123,7 +144,7 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
         detail: "Будут прочитаны обычные и архивированные чаты, проекты и полные беседы. " +
           "Копии хранятся на этом компьютере без шифрования. Облачные данные не изменятся. " +
           (missingOnly ? "Уже сохраненные и проверенные локальные снимки в том же проекте не скачиваются повторно. Их актуальность не проверяется. " : "") +
-          "Первый проход выполняется порциями до 25 страниц и 10 бесед, продолжение вручную.",
+          "Первый проход выполняется порциями до 25 страниц и 10 бесед. При выборе продолжения до конца временные сбои повторяются ограниченно с паузой.",
       });
       if (answer.response !== 0) return { ok: false, code: "CANCELLED" };
       lifetime();
@@ -169,7 +190,11 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
       assertSession(entry);
       if (operation === "syncPause") {
         entry.pauseRequested = true;
+        entry.waitController?.abort();
         entry.engine.requestPause();
+      } else if (operation === "syncDefer") {
+        if (entry.run || cooldown > clock()) m.fail("ARCHIVE_BUSY");
+        entry.engine.deferCurrent();
       } else if (operation === "syncResume" || operation === "syncResumeAll") {
         if (entry.engine.status.state !== "paused" || entry.run) m.fail("NO_RESUMABLE_SCAN");
         if (cooldown > clock()) m.fail("RATE_LIMITED");

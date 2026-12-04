@@ -120,6 +120,7 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
   if (typeof client.registerInternalAuthenticatedPrincipalChangeHandler !== "function" ||
       typeof fetchResponse !== "function") m.fail("AUTH_UNAVAILABLE");
   let lastRequest = -Infinity;
+  let interval = 3000;
   const allowedProjects = new Set();
   function check(signal) {
     signal?.throwIfAborted();
@@ -128,7 +129,7 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
   }
   async function get(route, signal, headers, stage = "LIST") {
     check(signal);
-    const wait = Math.max(0, 1000 - (clock() - lastRequest));
+    const wait = Math.max(0, interval - (clock() - lastRequest));
     if (wait) await sleep(wait, signal);
     check(signal);
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
@@ -172,6 +173,7 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
   }
 
   return {
+    slowDown: () => { interval = Math.min(30000, interval * 2); return interval; },
     currentIdentity: () => { check(); return identity; },
     watchIdentity: listener => client.registerInternalAuthenticatedPrincipalChangeHandler(listener),
     async listConversations(offset, { archived }, signal) {

@@ -15,7 +15,7 @@ const statusCodes = new Set([
   "PARTIAL_HISTORY", "PROJECT_MISMATCH", "INVALID_JSON", "TEMPORARY_OR_UNKNOWN",
   "STREAMING_OR_UNKNOWN", "STREAMING_ACTIVE", "STREAM_STATUS_UNKNOWN", "STREAM_STATUS_UNAVAILABLE",
   "INELIGIBLE_CHAT", "INELIGIBLE_TEMPORARY", "INELIGIBLE_CONTEXT", "INELIGIBLE_READ_ONLY", "INELIGIBLE_OWNER", "INELIGIBLE_PROJECT", "INELIGIBLE_HTTP_404", "INELIGIBLE_HTTP_423",
-  "FETCH_FAILED", "FETCH_TIMEOUT", "BODY_READ_FAILED", "INVALID_RESPONSE", "AUTH_UNAVAILABLE", "ARCHIVE_WORKER_FAILED", "EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EROFS",
+  "DEFERRED_SERVER_ERROR", "FETCH_FAILED", "FETCH_TIMEOUT", "BODY_READ_FAILED", "INVALID_RESPONSE", "AUTH_UNAVAILABLE", "ARCHIVE_WORKER_FAILED", "EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EROFS",
 ]);
 function safeCode(error) {
   if (statusCodes.has(error?.code)) return error.code;
@@ -36,7 +36,7 @@ function blankStatus() {
   return { state: "idle", pages: 0, listed: 0, projects: 0, fetched: 0,
     saved: 0, unchanged: 0, revisionSkipped: 0, alreadyPresent: 0, missingOnly: false, skipped: 0, derivedErrors: 0,
     listGaps: 0, excluded: 0, processed: 0, skipReasons: {}, scanFinished: false, verifiedComplete: false, lastError: null,
-    retryAt: null, lastSuccessfulAt: null, errorStage: null };
+    retryAt: null, lastSuccessfulAt: null, errorStage: null, requestIntervalMs: 3000, deferred: 0 };
 }
 
 function phase(kind, projectId = null) {
@@ -164,9 +164,9 @@ class SyncEngine {
         const status = httpStatus(error);
         if (status === 429) {
           const supplied = error.retryAfterMs;
-          const waitMs = Number.isFinite(supplied) && supplied >= 0 ? Math.max(1000, supplied) : 60000;
+          const waitMs = Number.isFinite(supplied) && supplied >= 0 ? Math.max(typeof this.adapter.slowDown === "function" ? 60000 : 1000, supplied) : 60000;
           this.retryAt = this.clock() + waitMs;
-          m.fail("RATE_LIMITED");
+          throw Object.assign(new Error("RATE_LIMITED"), { code: "RATE_LIMITED", stage: error.stage });
         }
         if ([401, 403, 404, 423].includes(status)) throw error;
         if ((error?.transient === true || (status !== null && status >= 500 && status <= 599)) &&
@@ -327,11 +327,25 @@ class SyncEngine {
     this.status.state = "fetching";
   }
 
+  deferCurrent() {
+    const plan = this.plan;
+    if (this.running || !plan?.queue || plan.queueIndex >= plan.queue.length ||
+        this.status.state !== "paused" || !/^HTTP_5\d\d$/.test(this.status.lastError ?? "") ||
+        !["DETAIL","STREAM_STATUS"].includes(this.status.errorStage)) m.fail("NO_RESUMABLE_SCAN");
+    this.assertCurrent(plan);
+    this.skip("DEFERRED_SERVER_ERROR");
+    this.status.deferred++;
+    plan.queueIndex++;
+    this.status.processed++;
+    this.status.lastError = null;
+    this.status.errorStage = null;
+  }
+
   async run({ resume = false, missingOnly = false, signal: external } = {}) {
     if (this.running) m.fail("SYNC_BUSY");
     if (!this.enabled) return { ...blankStatus(), state: "disabled" };
     if (this.retryAt !== null && this.clock() < this.retryAt) {
-      return { ...this.getStatus(), state: "paused", retryAt: this.retryAt, lastError: "RATE_LIMITED" };
+      return { ...this.getStatus(), state: "paused", retryAt: this.retryAt, lastError: this.status.lastError ?? "RATE_LIMITED" };
     }
     this.retryAt = null;
     this.running = true;
@@ -398,13 +412,19 @@ class SyncEngine {
         this.status = { ...this.status, state: "cancelled", lastError: plan?.invalidated || code === "ACCOUNT_CHANGED" ? "ACCOUNT_CHANGED" : "CANCELLED" };
         this.plan = null;
       } else if (code === "RATE_LIMITED") {
+        if (typeof this.adapter.slowDown === "function") this.status.requestIntervalMs = this.adapter.slowDown();
         this.status = { ...this.status, state: "paused", lastError: code, errorStage, retryAt: this.retryAt };
       } else if (plan && this.plan === plan && ![401, 403].includes(status) &&
           (["FETCH_FAILED", "FETCH_TIMEOUT", "BODY_READ_FAILED"].includes(code) ||
             status === 408 || status >= 500 && status <= 599 ||
             plan.queue !== null && (code === "SYNC_ERROR" || status >= 400 && status <= 499))) {
-        // Повтор только явным действием. Не теряем позицию и не обходим отказ доступа.
-        this.status = { ...this.status, state: "paused", lastError: code, errorStage };
+        if (typeof this.adapter.slowDown === "function" && (status >= 500 && status <= 599 || ["FETCH_FAILED","FETCH_TIMEOUT","BODY_READ_FAILED"].includes(code))) this.status.requestIntervalMs = this.adapter.slowDown();
+        // Если сервер прислал Retry-After при 5xx, соблюдаем его и при ручном повторе.
+        if (status >= 500 && status <= 599 && Number.isFinite(error?.retryAfterMs) && error.retryAfterMs >= 0) {
+          this.retryAt = this.clock() + Math.max(1000, error.retryAfterMs);
+        }
+        // Не теряем позицию и не обходим отказ доступа.
+        this.status = { ...this.status, state: "paused", lastError: code, errorStage, retryAt: this.retryAt };
       } else {
         this.status = { ...this.status, state: "failed", lastError: [401, 403].includes(status) ? "AUTH_REQUIRED" : code, errorStage };
         this.plan = null;

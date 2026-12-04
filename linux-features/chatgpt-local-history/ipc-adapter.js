@@ -130,7 +130,7 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
   async function handle(event, operation, value) {
     try {
       const client = verifySender(event);
-      if (["syncStatus", "syncStart", "syncMissing", "syncPause", "syncResume", "syncResumeAll", "syncCancel"].includes(operation)) return await bulk.handle(event, client, operation);
+      if (["syncStatus", "syncStart", "syncMissing", "syncPause", "syncResume", "syncResumeAll", "syncDefer", "syncCancel"].includes(operation)) return await bulk.handle(event, client, operation);
       if (operation === "openViewer") return await viewer.open(event, client);
       if (operation === "begin") return await begin(event, value);
       if (operation === "commit") return commit(event, value);
