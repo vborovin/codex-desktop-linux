@@ -202,4 +202,4 @@ function makeProject(identity, project) {
 }
 
 module.exports = { MAX_BYTES, SCHEMA_VERSION, fail, record, id, hash, identityKey,
-  makeSnapshot, validateSnapshot, contentDigest, renderMarkdown, titleText, makeProject, revision };
+  makeSnapshot, validateSnapshot, contentDigest, renderMarkdown, titleText, makeProject, revision, validateTree, visibleMessage };

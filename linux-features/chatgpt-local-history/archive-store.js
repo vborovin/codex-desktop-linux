@@ -128,6 +128,46 @@ class ArchiveStore {
     return { key, account };
   }
 
+  // Читатель не создает каталогов и не восстанавливает индекс автоматически.
+  // Все пути ниже корня проверяются так же, как при записи.
+  readAccount(identity) {
+    const key = m.identityKey(identity);
+    const account = path.join(this.root, "v1", "accounts", key);
+    const parts = account.slice(1).split(path.sep);
+    let current = path.sep;
+    for (const part of parts) {
+      current = path.join(current, part);
+      const stat = lstat(current);
+      if (!stat) return null;
+      const isPrivate = current === this.root || current.startsWith(this.root + path.sep);
+      if (!stat.isDirectory() || (isPrivate && (stat.uid !== uid || (stat.mode & 0o777) !== privateDir))) m.fail("UNSAFE_DIRECTORY");
+    }
+    return { key, account };
+  }
+
+  viewerIndex(identity) {
+    const context = this.readAccount(identity);
+    if (!context) return { conversations: {}, projects: {} };
+    const index = this.readIndex(context);
+    if (!index) m.fail("INDEX_UNAVAILABLE");
+    return index;
+  }
+
+  viewerSnapshot(identity, key) {
+    if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ARCHIVE_ENTRY");
+    const context = this.readAccount(identity);
+    if (!context) m.fail("CHAT_NOT_FOUND");
+    const dir = path.join(context.account, "conversations");
+    for (const entry of [dir, path.join(dir, key)]) {
+      const stat = lstat(entry);
+      if (!stat) m.fail("CHAT_NOT_FOUND");
+      if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== privateDir) m.fail("UNSAFE_DIRECTORY");
+    }
+    const bytes = readFile(path.join(dir, key, "conversation.json"));
+    if (!bytes) m.fail("CHAT_NOT_FOUND");
+    return m.validateSnapshot(parse(bytes), context.key, key);
+  }
+
   withLock(identity, work) {
     return this.withAccountLock(this.account(identity), work);
   }

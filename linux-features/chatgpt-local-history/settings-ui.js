@@ -32,7 +32,8 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
     const timer = setInterval(refresh, 1000);
     return () => { mounted = false; clearInterval(timer); };
   }, [bridge]);
-  if (!bridge?.syncStatus) return null;
+  if (!bridge?.syncStatus) return h(Section, null, h(Section.Header, { title: "Локальная история ChatGPT" }),
+    h(Section.Content, null, h("p", null, "Интерфейс локальной истории недоступен. Требуется актуальная сборка клиента.")));
   const labels = {
     idle: "Ожидает запуска", listing: "Перечисление чатов и проектов",
     fetching: "Загрузка истории", committing: "Сохранение на диск",
@@ -53,7 +54,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
     setError(null);
     try {
       const result = await bridge[name]();
-      if (result?.ok) setStatus(result.status);
+      if (result?.ok) { if (result.status) setStatus(result.status); }
       else if (result?.code !== "CANCELLED") setError(result?.code ?? "SYNC_ERROR");
     } catch { setError("IPC_UNAVAILABLE"); }
     finally { setPending(false); }
@@ -90,6 +91,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
         cooldown && h("p", { className: "text-sm text-secondary" },
           "Ограничение сервиса. Продолжение через " + Math.ceil((status.retryAt - now) / 1000) + " сек."),
         h("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } },
+          action("openViewer", "Открыть локальную историю", pending || !bridge.openViewer),
           action("syncStart", "Начать синхронизацию", !status || working || paused || cooldown || status.anotherWindow),
           action("syncPause", "Пауза", !status?.ownsSession || !status?.running || status?.pauseRequested || pending),
           action("syncResume", "Следующая порция", !canResume || cooldown),

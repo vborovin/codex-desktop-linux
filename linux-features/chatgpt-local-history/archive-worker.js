@@ -5,7 +5,7 @@ const m = require("./archive-model.js");
 
 // Рабочий поток получает только фиксированные операции и identity,
 // установленную основным процессом. Отмена не прерывает fsync/rename.
-function archiveWorkerMain({ parentPort, workerData, ArchiveStore }) {
+function archiveWorkerMain({ parentPort, workerData, ArchiveStore, viewer }) {
   const identity = workerData.identity;
   const revoked = new Int32Array(workerData.revoked);
   const store = new ArchiveStore(workerData.root ? { root: workerData.root } : {});
@@ -16,11 +16,16 @@ function archiveWorkerMain({ parentPort, workerData, ArchiveStore }) {
     try {
       current();
       let result;
-      if (method === "recover") result = store.recover(identity, current);
+      if (workerData.readOnly) {
+        if (method === "viewerCatalog") result = viewer.catalog(store.viewerIndex(identity), value);
+        else if (method === "viewerPage") result = viewer.conversationPage(store.viewerSnapshot(identity, value.key), value);
+        else throw Object.assign(new Error("INVALID_OPERATION"), { code: "INVALID_OPERATION" });
+      } else if (method === "recover") result = store.recover(identity, current);
       else if (method === "getRevision") result = store.getRevision(identity, value);
       else if (method === "saveProject") result = store.saveProject(identity, value, current);
       else if (method === "saveConversation") result = store.saveConversation(identity, value, current);
       else throw Object.assign(new Error("INVALID_OPERATION"), { code: "INVALID_OPERATION" });
+      if (workerData.readOnly) current();
       parentPort.postMessage({ seq, ok: true, result });
     } catch (error) {
       // Не передаем stack, path, текст ошибки или содержимое данных.
@@ -29,11 +34,11 @@ function archiveWorkerMain({ parentPort, workerData, ArchiveStore }) {
   });
 }
 
-function createArchiveWorkerStore({ identity, source, root, assertCurrent = () => {} }) {
+function createArchiveWorkerStore({ identity, source, root, readOnly = false, assertCurrent = () => {} }) {
   const revoked = new Int32Array(new SharedArrayBuffer(4));
   const pending = new Map();
   let seq = 0, closed = false, termination;
-  const worker = new Worker(source, { eval: true, workerData: { identity, revoked: revoked.buffer, root } });
+  const worker = new Worker(source, { eval: true, workerData: { identity, revoked: revoked.buffer, root, readOnly } });
   function failPending() {
     for (const { reject } of pending.values()) reject(Object.assign(new Error("ARCHIVE_WORKER_FAILED"), { code: "ARCHIVE_WORKER_FAILED" }));
     pending.clear();
@@ -78,6 +83,8 @@ function createArchiveWorkerStore({ identity, source, root, assertCurrent = () =
     getRevision: (owner, id) => invoke(owner, "getRevision", id),
     saveProject: (owner, value, check) => invoke(owner, "saveProject", value, check),
     saveConversation: (owner, value, check) => invoke(owner, "saveConversation", value, check),
+    viewerCatalog: (owner, request) => invoke(owner, "viewerCatalog", request),
+    viewerPage: (owner, request) => invoke(owner, "viewerPage", request),
     revoke, close,
   };
 }
