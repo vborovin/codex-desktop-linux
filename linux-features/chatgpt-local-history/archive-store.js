@@ -112,7 +112,12 @@ class ArchiveStore {
   }
 
   account(identity) {
-    const key = m.identityKey(identity);
+    return this.accountByKey(m.identityKey(identity));
+  }
+
+  accountByKey(key, existingOnly = false) {
+    if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ACCOUNT_KEY");
+    if (existingOnly && !lstat(path.join(this.root, "v1", "accounts", key))) m.fail("ACCOUNT_NOT_FOUND");
     const root = ensureRoot(this.root);
     const version = path.join(root, "v1");
     const accounts = path.join(version, "accounts");
@@ -124,7 +129,10 @@ class ArchiveStore {
   }
 
   withLock(identity, work) {
-    const context = this.account(identity);
+    return this.withAccountLock(this.account(identity), work);
+  }
+
+  withAccountLock(context, work) {
     const lock = path.join(context.account, ".writer.lock");
     let fd;
     try {
@@ -217,6 +225,15 @@ class ArchiveStore {
     assertCurrent();
     return this.withLock(identity, context => {
       const index = this.rebuild(context, assertCurrent);
+      return { conversations: Object.keys(index.conversations).length, projects: Object.keys(index.projects).length };
+    });
+  }
+
+  // Явная локальная операция для владельца файлов. Не принимает облачные
+  // учетные данные и не читает другие области. Использует тот же writer lock.
+  rebuildDerived(accountKey) {
+    return this.withAccountLock(this.accountByKey(accountKey, true), context => {
+      const index = this.rebuild(context);
       return { conversations: Object.keys(index.conversations).length, projects: Object.keys(index.projects).length };
     });
   }

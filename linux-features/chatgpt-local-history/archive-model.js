@@ -159,6 +159,9 @@ function titleText(value) {
 function visibleMessage(message) {
   if (!message || !["user", "assistant"].includes(message.author.role)) return false;
   const meta = message.metadata;
+  // Служебные записи не являются репликами, даже если API пометил recipient=all.
+  if (["thoughts", "reasoning_recap", "reasoning"].includes(message.content?.content_type) ||
+      message.channel === "analysis") return false;
   return meta?.is_visually_hidden_from_conversation !== true && meta?.is_hidden !== true &&
     meta?.visibility !== "hidden" && message.visibility !== "hidden" &&
     (message.recipient == null || message.recipient === "all");
@@ -172,6 +175,14 @@ function renderMarkdown(snapshot, digest) {
     if (!visibleMessage(message)) continue;
     lines.push(message.author.role === "user" ? "## Пользователь" : "## Ассистент", "");
     const content = message.content;
+    // Штатное текстовое представление сложного ответа уже хранится в снимке.
+    // Это данные для экспорта, а не исполняемый код. Исходный JSON не меняем.
+    const structured = message.author.role === "assistant" ? message.metadata?.model_dil_v2 : null;
+    if (structured?.fallbackMarkdownVersion === 1 &&
+        typeof structured.fallbackMarkdown === "string" && structured.fallbackMarkdown.trim()) {
+      lines.push(structured.fallbackMarkdown, "");
+      continue;
+    }
     if (record(content) && ["text", "multimodal_text"].includes(content.content_type) && Array.isArray(content.parts)) {
       for (const part of content.parts) {
         lines.push(typeof part === "string" ? part : "[Нетекстовая часть: см. JSON]", "");

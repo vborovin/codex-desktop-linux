@@ -482,3 +482,72 @@ test("порядок полей облачного JSON не влияет на �
   reordered.payload = Object.fromEntries(Object.entries(reordered.payload).reverse());
   assert.equal(store.saveConversation(identity, reordered).changed, false);
 });
+
+
+test("экспорт использует штатный текст сложного ответа без выполнения кода", () => {
+  const d = detail();
+  const a = d.payload.mapping.a.message;
+  a.content.parts = ["<card>Сырая разметка</card>"];
+  a.metadata = { model_dil_v2: { fallbackMarkdownVersion: 1, fallbackMarkdown: "**Читаемый ответ**",
+    code: "throw new Error('нельзя выполнять')" } };
+  const s = m.makeSnapshot(identity, d, fixed);
+  const md = m.renderMarkdown(s, "hash");
+  assert.match(md, /\*\*Читаемый ответ\*\*/);
+  assert.doesNotMatch(md, /Сырая разметка|нельзя выполнять/);
+  assert.equal(s.payload.mapping.a.message.metadata.model_dil_v2.code, a.metadata.model_dil_v2.code);
+  a.metadata.model_dil_v2.fallbackMarkdownVersion = 2;
+  assert.match(m.renderMarkdown(m.makeSnapshot(identity, d, fixed), "hash"), /Сырая разметка/);
+});
+
+test("служебные типы и анализ не попадают в читаемую историю", () => {
+  for (const type of ["thoughts", "reasoning_recap", "reasoning"]) {
+    const d = detail();
+    d.payload.mapping.a.message.content = { content_type: type, text: "Служебное" };
+    const s = m.makeSnapshot(identity, d, fixed);
+    const md = m.renderMarkdown(s, "hash");
+    assert.doesNotMatch(md, /Служебное|Неподдерживаемый тип|## Ассистент/);
+    assert.equal(s.payload.mapping.a.message.content.text, "Служебное");
+  }
+  const d = detail();
+  d.payload.mapping.a.message.channel = "analysis";
+  assert.doesNotMatch(m.renderMarkdown(m.makeSnapshot(identity, d, fixed), "hash"), /Ответ/);
+});
+
+test("локальное перестроение представлений сохраняет байты JSON и изоляцию аккаунтов", t => {
+  const { store, chat, account } = fixture(t);
+  const d = detail();
+  d.payload.mapping.a.message.metadata = { model_dil_v2: {
+    fallbackMarkdownVersion: 1, fallbackMarkdown: "Новый экспорт",
+  } };
+  store.saveConversation(identity, d);
+  store.saveConversation(other, detail());
+  const canonical = path.join(chat(), "conversation.json");
+  const original = fs.readFileSync(canonical);
+  const inode = fs.statSync(canonical).ino;
+  fs.writeFileSync(path.join(chat(), "conversation.md"), "Старый экспорт");
+  const otherMd = path.join(chat("chat-1", other), "conversation.md");
+  fs.writeFileSync(otherMd, "Другой аккаунт");
+  const key = m.identityKey(identity);
+  assert.deepEqual(store.rebuildDerived(key), { conversations: 1, projects: 0 });
+  assert.match(fs.readFileSync(path.join(chat(), "conversation.md"), "utf8"), /Новый экспорт/);
+  assert.equal(fs.readFileSync(otherMd, "utf8"), "Другой аккаунт");
+  assert.deepEqual(fs.readFileSync(canonical), original);
+  assert.equal(fs.statSync(canonical).ino, inode);
+  assert.throws(() => store.rebuildDerived("../"), { code: "INVALID_ACCOUNT_KEY" });
+  assert.throws(() => store.rebuildDerived("0".repeat(64)), { code: "ACCOUNT_NOT_FOUND" });
+  fs.writeFileSync(path.join(account(), ".writer.lock"), "");
+  assert.throws(() => store.rebuildDerived(key), { code: "ARCHIVE_BUSY" });
+});
+
+test("CLI перестроения принимает только ключ и не выводит содержимое ошибок", () => {
+  const { main } = require("./rebuild-derived.js");
+  const messages = [];
+  const print = value => messages.push(value);
+  let called = 0;
+  const store = { rebuildDerived() { called++; throw new Error("Секретные данные"); } };
+  assert.equal(main(["--account", "../"], { store, print, report: print }), 2);
+  assert.equal(called, 0);
+  assert.equal(main(["--account", "a".repeat(64)], { store, print, report: print }), 1);
+  assert.equal(called, 1);
+  assert.doesNotMatch(messages.join("\n"), /Секретные данные/);
+});
