@@ -6,7 +6,7 @@ const CSS = ':root{color-scheme:light dark;font:15px/1.6 system-ui,sans-serif;--
 
 // Собственный ограниченный рендерер. Только textContent/createElement.
 // Нет HTML из архива, внешних ссылок, загрузки медиа или исполнения компонентов.
-function viewerScript(runtime) {
+function viewerScript(runtime, checklist) {
   const $ = id => document.getElementById(id);
   const el = (tag, text, cls) => {
     const node = document.createElement(tag);
@@ -299,6 +299,41 @@ function viewerScript(runtime) {
       else article.append(el("p", message.text));
       if (message.structured) {
         article.append(el("p", "Интерактивный ответ: текстовое представление.", "notice"));
+        if (message.checklist && checklist) {
+          const model=message.checklist, state=checklist.initial(model);
+          const preview=el("details",undefined,"visual-preview");
+          preview.append(el("summary","Локальный чек-лист"));
+          preview.append(el("p","Отметки действуют только на этой странице. Облачные действия не выполняются.","notice"));
+          const card=el("div",undefined,"visual-card"), header=el("div",undefined,"visual-row");
+          const title=el("strong");inline(title,model.title);
+          const progress=el("span","","visual-caption"), fill=el("progress");
+          progress.setAttribute("role","status");fill.max=model.total;
+          fill.setAttribute("aria-label","Выполнено пунктов");
+          header.append(title,el("span",undefined,"visual-spacer"),progress);card.append(header,fill);
+          function refresh() {
+            const p=checklist.progress(model,state);
+            progress.textContent=p.done+" / "+p.total;fill.value=p.done;
+          }
+          for(const [i,group] of model.groups.entries()){
+            if(i)card.append(el("hr",undefined,"visual-divider"));
+            card.append(el("strong",group.name));
+            for(const [j,item] of group.items.entries()){
+              const label=el("label",undefined,"visual-control"), input=el("input");
+              input.type="checkbox";
+              input.addEventListener("change",()=>{state[i][j]=input.checked;refresh();});
+              label.append(input,document.createTextNode(item));card.append(label);
+            }
+          }
+          if(model.copy){
+            const copy=el("button",model.copy.label);
+            copy.addEventListener("click",async()=>{
+              try {await navigator.clipboard.writeText(checklist.copyText(model,state));copy.textContent="Скопировано";}
+              catch {copy.textContent="Не удалось скопировать";}
+            });
+            card.append(copy);
+          }
+          refresh();preview.append(card);article.append(preview);
+        }
         if (message.interactive && runtime) {
           const preview=el("details",undefined,"visual-preview");
           preview.append(el("summary","Локальная интерактивная модель"));

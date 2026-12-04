@@ -12,11 +12,11 @@ const { renderHistorySettings } = require("./settings-ui.js");
 const { GENERAL_SETTINGS_NEEDLES, settingsContract } = require("../../scripts/patches/lib/general-settings.js");
 
 const ID = "[A-Za-z_$][\\w$]*";
-const MAIN = "communityLocalHistoryMainV7";
-const PRELOAD = "communityLocalHistoryPreloadV7";
-const SETTINGS = "communityLocalHistorySettingsV7";
-const MENU = "communityLocalHistoryMenuV7";
-const DEPENDENCIES = "communityLocalHistoryDependenciesV7";
+const MAIN = "communityLocalHistoryMainV8";
+const PRELOAD = "communityLocalHistoryPreloadV8";
+const SETTINGS = "communityLocalHistorySettingsV8";
+const MENU = "communityLocalHistoryMenuV8";
+const DEPENDENCIES = "communityLocalHistoryDependenciesV8";
 const MENU_NEEDLES = ['id:"archive-chatgpt-conversation"', 'id:"locked-chat-action"', '"header-actions-separator"', 'chatgptConversations.sidebar.deleteMenuItem'];
 const MAIN_NEEDLES = ["getContextForWebContents:", "isTrustedIpcEvent:", "requestDevRelaunch:", "captureRequestLifetime()", "getCachedAuthenticatedPrincipal()"];
 
@@ -41,12 +41,12 @@ function moduleBundle(names, entry) {
 function workerSource() {
   return "const {parentPort,workerData}=require('node:worker_threads');const {ArchiveStore}=" +
     moduleBundle(["archive-model.js", "archive-store.js"], "archive-store.js") + ";const viewer=" +
-    moduleBundle(["archive-model.js", "viewer-expressions.js", "viewer-visuals.js", "viewer-interactive.js", "viewer-model.js"], "viewer-model.js") + ";(" +
+    moduleBundle(["archive-model.js", "viewer-expressions.js", "viewer-visuals.js", "viewer-interactive.js", "viewer-checklist.js", "viewer-model.js"], "viewer-model.js") + ";(" +
     archiveWorkerMain.toString() + ")({parentPort,workerData,ArchiveStore,viewer});";
 }
 function runtimeSource() {
   return moduleBundle(["archive-model.js", "archive-store.js", "sync-engine.js", "cloud-adapter.js",
-    "archive-worker.js", "bulk-service.js", "viewer-expressions.js", "viewer-visuals.js", "viewer-interactive.js", "viewer-ui.js", "viewer-service.js", "ipc-adapter.js"], "ipc-adapter.js");
+    "archive-worker.js", "bulk-service.js", "viewer-expressions.js", "viewer-visuals.js", "viewer-interactive.js", "viewer-checklist.js", "viewer-ui.js", "viewer-service.js", "ipc-adapter.js"], "ipc-adapter.js");
 }
 
 function applyMain(source) {
@@ -59,7 +59,7 @@ function applyMain(source) {
         !source.includes("createHistoryService({electron:")) throw Error("Local history: partial main patch");
     return source;
   }
-  if (/communityLocalHistoryMainV[1-6]\b/.test(source)) throw Error("Local history: stale main patch");
+  if (/communityLocalHistoryMainV[1-7]\b/.test(source)) throw Error("Local history: stale main patch");
   const match = one([...source.matchAll(pattern)], "trusted IPC owner");
   const { context, trusted, electron } = match.groups;
   const anchor = electron + ".ipcMain.handle(";
@@ -77,7 +77,7 @@ function applyPreload(source) {
   }
   const pattern = new RegExp("(?<electron>" + ID + ")\\.contextBridge\\.exposeInMainWorld\\(\"codexWindowType\"," + ID +
     "\\),\\k<electron>\\.contextBridge\\.exposeInMainWorld\\(\"electronBridge\"," + ID + "\\)", "g");
-  if (/communityLocalHistoryPreloadV[1-6]\b/.test(source)) throw Error("Local history: stale preload patch");
+  if (/communityLocalHistoryPreloadV[1-7]\b/.test(source)) throw Error("Local history: stale preload patch");
   const match = one([...source.matchAll(pattern)], "preload bridge");
   const e = match.groups.electron;
   const channel = JSON.stringify(CHANNEL);
@@ -153,10 +153,10 @@ function applyMenu(source, modules) {
     if (count(source, MENU) !== 1 || count(source, DEPENDENCIES) !== 2 || count(source, '"community-save-local-chat"') !== 1) throw Error("Local history: partial menu patch");
     return source;
   }
-  if (source.includes("communityLocalHistoryMenuV1") || source.includes("communityLocalHistoryMenuV2") || source.includes("communityLocalHistoryMenuV3") || source.includes("communityLocalHistoryMenuV4") || source.includes("communityLocalHistoryMenuV5") || source.includes("communityLocalHistoryMenuV6") || source.includes(DEPENDENCIES)) throw Error("Local history: stale menu patch");
+  if (source.includes("communityLocalHistoryMenuV1") || source.includes("communityLocalHistoryMenuV2") || source.includes("communityLocalHistoryMenuV3") || source.includes("communityLocalHistoryMenuV4") || source.includes("communityLocalHistoryMenuV5") || source.includes("communityLocalHistoryMenuV6") || source.includes("communityLocalHistoryMenuV7") || source.includes(DEPENDENCIES)) throw Error("Local history: stale menu patch");
   const c = menuContract(source);
   const { scope, props, locked, health, intl, items, require: req } = c;
-  const notice = "(ok,code,stage)=>{const label=stage||'RESULT';console.info('[local-history-v7]',ok?'OK':'ERROR',label,code);window.alert('[v7 '+label+'] '+(ok?'Локальная история: ':'Не удалось сохранить чат: ')+({" +
+  const notice = "(ok,code,stage)=>{const label=stage||'RESULT';console.info('[local-history-v8]',ok?'OK':'ERROR',label,code);window.alert('[v8 '+label+'] '+(ok?'Локальная история: ':'Не удалось сохранить чат: ')+({" +
     "SAVED:'чат сохранен',UNCHANGED:'чат уже актуален',DERIVED_PENDING:'JSON сохранен, индекс требует восстановления'," +
     "ACCOUNT_CHANGED:'сменился аккаунт',STREAMING_OR_UNKNOWN:'чат еще генерируется или статус неизвестен'," +
     "INELIGIBLE_CHAT:'этот чат не поддерживается',ARCHIVE_BUSY:'другая операция уже выполняется'," +
@@ -164,7 +164,7 @@ function applyMenu(source, modules) {
   const code = "/*" + MENU + "*/if(!" + locked + "&&!" + health + "&&" + props + ".surface==='sidebar'&&" +
     props + ".conversation?.id===" + props + ".conversationId&&typeof " + props + ".conversationId==='string'&&" +
     "typeof window.communityLocalHistory?.begin==='function')" + items + ".push({id:\"community-save-local-chat\"," +
-    "message:(0," + intl + ".zR)({id:'community.localHistory.saveChat.v7',defaultMessage:'Сохранить чат локально [v7]'})," +
+    "message:(0," + intl + ".zR)({id:'community.localHistory.saveChat.v8',defaultMessage:'Сохранить чат локально [v8]'})," +
     "onSelect:()=>{const notify=" + notice + ";try{void (" + saveSelectedChat.toString() + ")({" +
     "scope:" + scope + ",..." + DEPENDENCIES + "(),selection:" + props +
     ",bridge:window.communityLocalHistory,notify}).catch(()=>notify(false,'SAVE_FAILED','RENDERER_TASK'))}catch{notify(false,'SAVE_FAILED','DEPENDENCY_LOAD')}}});";
@@ -177,7 +177,7 @@ function applyMenu(source, modules) {
 }
 
 function applySettings(source) {
-  if (/communityLocalHistorySettingsV[1-6]\b/.test(source)) throw Error("Local history: stale settings patch");
+  if (/communityLocalHistorySettingsV[1-7]\b/.test(source)) throw Error("Local history: stale settings patch");
   const c = settingsContract(source);
   if (!c) throw Error("Local history: General settings contract missing or ambiguous");
   const component = ";function " + SETTINGS + "(){return (" + renderHistorySettings.toString() +

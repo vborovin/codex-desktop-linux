@@ -3,6 +3,7 @@
 const m = require("./archive-model.js");
 const { staticVisuals } = require("./viewer-visuals.js");
 const { compileInteractive } = require("./viewer-interactive.js");
+const { compileChecklist } = require("./viewer-checklist.js");
 const CATALOG_PAGE = 50;
 const MESSAGE_PAGE = 15;
 const MESSAGE_LIMIT = 65536;
@@ -72,7 +73,8 @@ function messageView(message) {
   const truncated = clippedParts || text.length > MESSAGE_LIMIT;
   return { role: message.author.role, format, text: text.slice(0, MESSAGE_LIMIT), truncated, attachments, unsupported,
     structured: Boolean(fallback), visuals: fallback?.fallbackMarkdownVersion === 1 ? staticVisuals(content?.parts) : [],
-    interactive: fallback?.fallbackMarkdownVersion === 1 ? compileInteractive(content?.parts) : null };
+    interactive: fallback?.fallbackMarkdownVersion === 1 ? compileInteractive(content?.parts) : null,
+    checklist: fallback?.fallbackMarkdownVersion === 1 ? compileChecklist(content?.parts) : null };
 }
 
 function conversationPage(snapshot, request = {}) {

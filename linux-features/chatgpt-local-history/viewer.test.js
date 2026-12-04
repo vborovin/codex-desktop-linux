@@ -182,6 +182,7 @@ test("изолированный сеанс обслуживает только 
   assert.doesNotThrow(() => new Function(script));
   assert.match(script, /function localExpressions\(/);
   assert.match(script, /function localInteractive\(/);
+  assert.match(script, /function checklistRuntime\(/);
   const page = await protocolHandler(new Request(ORIGIN + "/api/page?key=" + f.key));
   assert.equal((await page.json()).value.messages[1].text, "**Ответ**");
   assert.equal((await protocolHandler(new Request("https://example.org/"))).status, 403);
@@ -337,4 +338,65 @@ test("ограничены глубина, объем вывода и число
   const failLater=compileInteractive(["{@body const [n,setN]=DIL.useState(1)}\n<card><slider min={0} max={10} value={n} onChange={setN}/><title>{1/n}</title></card>"]);
   assert.ok(failLater);
   assert.throws(()=>local.render(failLater,{n:0}));
+});
+
+
+const {compileChecklist,checklistRuntime}=require("./viewer-checklist.js");
+const checklistSource=[
+  "{@body const groups=[{name:\"Раздел A\",items:[\"Первый пункт\",\"Второй пункт\"]},{name:\"Раздел B\",items:[\"Третий пункт\"]}]}",
+  "{@body const [done,setDone]=DIL.useState({})}",
+  "<card gap={3}>",
+  "<row>**Проверка**<spacer/><caption>{Object.values(done).filter(Boolean).length}/3</caption></row>",
+  "{#each groups as group,i}",
+  '<text weight="medium">{group.name}</text>',
+  "{#each group.items as item,j}",
+  '<checkbox checked={!!done['+"\x60\x24{i}-\x24{j}\x60"+']} onChange={v=>setDone(old=>({...old,['+"\x60\x24{i}-\x24{j}\x60"+']:v}))}>{item}</checkbox>',
+  "{/each}",
+  "{#if i===0}<divider/>{/if}",
+  "{/each}",
+  '<button block variant="outline" onClick={()=>GenUI.copy(groups.map((g,i)=>g.name+"\\n"+g.items.map((s,j)=>(done['+"\x60\x24{i}-\x24{j}\x60"+']?"OK: ":"Не проверено: ")+s).join("\\n")).join("\\n\\n"))}><icon name="copy" size="sm"/> Копировать результаты</button>',
+  "</card>",
+].join("\n");
+
+test("сгруппированный чек-лист: независимые отметки и точный формат копирования",()=>{
+  const model=compileChecklist([checklistSource]);
+  assert.ok(model);
+  assert.equal(model.total,3);
+  assert.equal(model.title,"**Проверка**");
+  const runtime=checklistRuntime(),state=runtime.initial(model);
+  assert.deepEqual(runtime.progress(model,state),{done:0,total:3});
+  state[0][1]=true;state[1][0]=true;
+  assert.deepEqual(runtime.progress(model,state),{done:2,total:3});
+  assert.equal(runtime.copyText(model,state),"Раздел A\nНе проверено: Первый пункт\nOK: Второй пункт\n\nРаздел B\nOK: Третий пункт");
+  assert.deepEqual(runtime.initial(model),[[false,false],[false]]);
+  assert.doesNotMatch(JSON.stringify(model),/GenUI|useState|=>/);
+});
+
+test("чек-лист без кнопки, независимые состояния и отказ произвольных действий",()=>{
+  const model=compileChecklist([checklistSource.replace(/<button[^\n]+>\n/,"")]);
+  assert.ok(model);assert.equal(model.copy,null);
+  for(const s of [
+    checklistSource.replace("GenUI.copy","GenUI.issueNewTurn"),
+    checklistSource.replace("...old","...globalThis"),
+    checklistSource.replace("]:v","]:true"),
+    checklistSource.replace("filter(Boolean)","filter(fetch)"),
+    checklistSource.replace("length}/3","length}/4"),
+    checklistSource.replace("group.items as item,j","group.items as item,i"),
+    checklistSource.replace('name:"Раздел A"','name:fetch("https://example.org")'),
+    checklistSource.replace("onClick={()=>","onClick={()=>alert(1)||"),
+    checklistSource.replace("DIL.useState({})","DIL.useState({x:true})"),
+    "~~~html\n"+checklistSource+"\n~~~",
+  ])assert.equal(compileChecklist([s]),null,s.slice(0,200));
+});
+
+test("read-only worker передает данные чек-листа без архивных callback",async t=>{
+  const f=fixture(t),d=detail();
+  d.payload.mapping.a.message.content.parts=[checklistSource];
+  f.store.saveConversation(identity,d);
+  const worker=createArchiveWorkerStore({identity,root:f.root,source:workerSource(),readOnly:true});
+  t.after(()=>worker.close());
+  const page=await worker.viewerPage(identity,{key:f.key}),model=page.messages[1].checklist;
+  assert.equal(model.total,3);
+  assert.equal(page.messages[1].interactive,null);
+  assert.doesNotMatch(JSON.stringify(model),/GenUI|useState|=>|нельзя выполнять/);
 });
