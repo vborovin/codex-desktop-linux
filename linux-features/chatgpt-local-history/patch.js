@@ -11,8 +11,8 @@ const { CHANNEL } = require("./ipc-adapter.js");
 const ID = "[A-Za-z_$][\\w$]*";
 const MAIN = "communityLocalHistoryMainV1";
 const PRELOAD = "communityLocalHistoryPreloadV1";
-const MENU = "communityLocalHistoryMenuV2";
-const DEPENDENCIES = "communityLocalHistoryDependenciesV2";
+const MENU = "communityLocalHistoryMenuV3";
+const DEPENDENCIES = "communityLocalHistoryDependenciesV3";
 const MENU_NEEDLES = ['id:"archive-chatgpt-conversation"', 'id:"locked-chat-action"', '"header-actions-separator"', 'chatgptConversations.sidebar.deleteMenuItem'];
 const MAIN_NEEDLES = ["getContextForWebContents:", "isTrustedIpcEvent:", "requestDevRelaunch:", "captureRequestLifetime()", "getCachedAuthenticatedPrincipal()"];
 
@@ -135,18 +135,18 @@ function applyMenu(source, modules) {
     if (count(source, MENU) !== 1 || count(source, DEPENDENCIES) !== 2 || count(source, '"community-save-local-chat"') !== 1) throw Error("Local history: partial menu patch");
     return source;
   }
-  if (source.includes("communityLocalHistoryMenuV1") || source.includes(DEPENDENCIES)) throw Error("Local history: stale menu patch");
+  if (source.includes("communityLocalHistoryMenuV1") || source.includes("communityLocalHistoryMenuV2") || source.includes(DEPENDENCIES)) throw Error("Local history: stale menu patch");
   const c = menuContract(source);
   const { scope, props, locked, health, intl, items, require: req } = c;
-  const notice = "(ok,code,stage)=>window.alert((ok?'Локальная история: ':'Не удалось сохранить чат: ')+({" +
+  const notice = "(ok,code,stage)=>{const label=stage||'RESULT';console.info('[local-history-v3]',ok?'OK':'ERROR',label,code);window.alert('[v3 '+label+'] '+(ok?'Локальная история: ':'Не удалось сохранить чат: ')+({" +
     "SAVED:'чат сохранен',UNCHANGED:'чат уже актуален',DERIVED_PENDING:'JSON сохранен, индекс требует восстановления'," +
     "ACCOUNT_CHANGED:'сменился аккаунт',STREAMING_OR_UNKNOWN:'чат еще генерируется или статус неизвестен'," +
     "INELIGIBLE_CHAT:'этот чат не поддерживается',ARCHIVE_BUSY:'другая операция уже выполняется'," +
-    "PAYLOAD_LIMIT:'чат превышает ограничение размера'}[code]??code)+(stage?' ['+stage+']':''))";
+    "PAYLOAD_LIMIT:'чат превышает ограничение размера'}[code]??code))}";
   const code = "/*" + MENU + "*/if(!" + locked + "&&!" + health + "&&" + props + ".surface==='sidebar'&&" +
     props + ".conversation?.id===" + props + ".conversationId&&typeof " + props + ".conversationId==='string'&&" +
     "typeof window.communityLocalHistory?.begin==='function')" + items + ".push({id:\"community-save-local-chat\"," +
-    "message:(0," + intl + ".zR)({id:'community.localHistory.saveChat',defaultMessage:'Сохранить чат локально'})," +
+    "message:(0," + intl + ".zR)({id:'community.localHistory.saveChat.v3',defaultMessage:'Сохранить чат локально [v3]'})," +
     "onSelect:()=>{const notify=" + notice + ";try{void (" + saveSelectedChat.toString() + ")({" +
     "scope:" + scope + ",..." + DEPENDENCIES + "(),selection:" + props +
     ",bridge:window.communityLocalHistory,notify}).catch(()=>notify(false,'SAVE_FAILED','RENDERER_TASK'))}catch{notify(false,'SAVE_FAILED','DEPENDENCY_LOAD')}}});";

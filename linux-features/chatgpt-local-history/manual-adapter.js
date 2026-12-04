@@ -34,12 +34,12 @@ async function saveSelectedChat({ scope, auth, request, selection, bridge, notif
     controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 150000);
     unsubscribe = () => clearTimeout(timeout);
-    if (typeof scope.watch !== "function") reject("AUTH_UNAVAILABLE");
+    if (typeof scope.watch !== "function") reject("AUTH_SCOPE_WATCH_UNAVAILABLE");
     const stop = scope.watch(({ get }) => {
       if (!same(principal, { accountId: get(auth.chatGptAuthenticatedAccountId$),
         userId: get(auth.chatGptAuthenticatedUserId$) })) controller.abort();
     });
-    if (typeof stop !== "function") reject("AUTH_UNAVAILABLE");
+    if (typeof stop !== "function") reject("AUTH_SCOPE_WATCH_CONTRACT");
     unsubscribe = () => { clearTimeout(timeout); stop(); };
     check();
     stage = "IPC_BEGIN";
@@ -93,7 +93,7 @@ async function saveSelectedChat({ scope, auth, request, selection, bridge, notif
   } catch (error) {
     const http = error?.responseStatus ?? error?.status;
     const code = ["ACCOUNT_CHANGED", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "STREAMING_OR_UNKNOWN",
-      "PAYLOAD_LIMIT", "AUTH_UNAVAILABLE"].includes(error?.code) ? error.code :
+      "PAYLOAD_LIMIT", "AUTH_UNAVAILABLE", "AUTH_SCOPE_WATCH_UNAVAILABLE", "AUTH_SCOPE_WATCH_CONTRACT"].includes(error?.code) ? error.code :
       Number.isInteger(http) && http >= 400 && http <= 599 ? "HTTP_" + http :
       error?.name === "AbortError" ? "CANCELLED" : "SAVE_FAILED";
     notify(false, code, stage);

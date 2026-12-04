@@ -18,7 +18,7 @@ function snapshot(extra = {}) {
     temporary: false, streaming: false, revisionTrusted: false, revision: null, payload: conversation(), ...extra };
 }
 
-function fixture(t) {
+function fixture(t, options = {}) {
   let principal = identity;
   let generation = 0;
   let approved = true;
@@ -39,7 +39,7 @@ function fixture(t) {
   };
   const electron = { BrowserWindow: { fromWebContents: () => ({ isFocused: () => true }) },
     dialog: { showMessageBox: async () => { dialogs++; return { response: approved ? 0 : 1 }; } } };
-  const service = createHistoryService({ electron, trusted: () => trusted, contextFor: () => ({ getAppServerClient: () => client }),
+  const service = createHistoryService({ electron, trusted: () => trusted, contextFor: () => ({ getAppServerClient: () => ({}), ...(options.noLocalAccessor ? {} : { getLocalAppServerClient: () => options.badLocalConnection ? {} : client }) }),
     clock: () => now,
     store: { saveConversation(owner, detail, check) { check(); saved.push({ owner, detail }); return { changed: true, derivedReady: true }; } } });
   t.after(() => sender.emit("destroyed"));
@@ -236,4 +236,26 @@ test("загрузчик фабрики не затеняется локальн
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(loaded, ["AUTH", "REQUEST"]);
   assert.deepEqual(alerts, []);
+});
+
+test("IPC: используется локальное соединение, а не фасад реестра исполнителей", async t => {
+  const f = fixture(t);
+  const started = await f.begin();
+  assert.equal(started.ok, true);
+  assert.equal((await f.commit(started.ticket)).ok, true);
+  const missing = fixture(t, { noLocalAccessor: true });
+  assert.deepEqual(await missing.begin(), { ok: false, code: "AUTH_LOCAL_ACCESSOR_UNAVAILABLE", stage: "MAIN_BEGIN" });
+  const invalid = fixture(t, { badLocalConnection: true });
+  assert.deepEqual(await invalid.begin(), { ok: false, code: "AUTH_LOCAL_CONNECTION_UNAVAILABLE", stage: "MAIN_BEGIN" });
+});
+
+test("renderer: разные ошибки контракта подписки имеют разные коды", async t => {
+  const f = renderer(t);
+  f.input.scope.watch = undefined;
+  assert.equal(await saveSelectedChat(f.input), false);
+  assert.deepEqual(f.notices, [{ ok: false, code: "AUTH_SCOPE_WATCH_UNAVAILABLE", stage: "IDENTITY_WATCH" }]);
+  const g = renderer(t);
+  g.input.scope.watch = () => undefined;
+  assert.equal(await saveSelectedChat(g.input), false);
+  assert.deepEqual(g.notices, [{ ok: false, code: "AUTH_SCOPE_WATCH_CONTRACT", stage: "IDENTITY_WATCH" }]);
 });

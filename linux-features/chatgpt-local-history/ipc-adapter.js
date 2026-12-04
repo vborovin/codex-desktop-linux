@@ -46,11 +46,13 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
         event.sender.isDestroyed() || !event.sender.getURL().startsWith("app://-/")) model.fail("UNTRUSTED_WINDOW");
     const context = contextFor(event.sender);
     if (!context) model.fail("UNTRUSTED_WINDOW");
-    if (typeof context.getAppServerClient !== "function") model.fail("AUTH_UNAVAILABLE");
-    const client = context.getAppServerClient();
+    // Реестр исполнителей содержит фасад, а не соединение с методами principal.
+    // Штатный local accessor возвращает объект из appServerConnectionRegistry.
+    if (typeof context.getLocalAppServerClient !== "function") model.fail("AUTH_LOCAL_ACCESSOR_UNAVAILABLE");
+    const client = context.getLocalAppServerClient();
     if (!client || typeof client.captureRequestLifetime !== "function" ||
         typeof client.getAuthenticatedPrincipal !== "function" ||
-        typeof client.getCachedAuthenticatedPrincipal !== "function") model.fail("AUTH_UNAVAILABLE");
+        typeof client.getCachedAuthenticatedPrincipal !== "function") model.fail("AUTH_LOCAL_CONNECTION_UNAVAILABLE");
     return client;
   }
 
@@ -135,6 +137,7 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
       const code = error?.code;
       return { ok: false, code: [
         "ACCOUNT_CHANGED", "EXPIRED_SELECTION", "ARCHIVE_BUSY", "UNTRUSTED_WINDOW", "AUTH_UNAVAILABLE",
+        "AUTH_LOCAL_ACCESSOR_UNAVAILABLE", "AUTH_LOCAL_CONNECTION_UNAVAILABLE",
         "INVALID_SELECTION", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "PAYLOAD_LIMIT", "PARTIAL_HISTORY",
         "STREAMING_OR_UNKNOWN", "TEMPORARY_OR_UNKNOWN", "UNSAFE_DIRECTORY", "UNSAFE_FILE", "ARCHIVE_INTEGRITY",
         "ENOSPC", "EACCES", "EDQUOT", "INVALID_TREE", "INVALID_NODE", "INVALID_MESSAGE",
