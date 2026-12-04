@@ -1,0 +1,268 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const os = require("node:os");
+const m = require("./archive-model.js");
+
+const uid = process.getuid();
+const noFollow = fs.constants.O_NOFOLLOW;
+const privateDir = 0o700;
+const privateFile = 0o600;
+
+function lstat(file) {
+  try { return fs.lstatSync(file); }
+  catch (error) { if (error.code === "ENOENT") return null; throw error; }
+}
+
+function ensureDirectory(dir, isPrivate) {
+  let stat = lstat(dir);
+  if (!stat) {
+    try { fs.mkdirSync(dir, { mode: privateDir }); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+    stat = fs.lstatSync(dir);
+  }
+  if (!stat.isDirectory() || (isPrivate && (stat.uid !== uid || (stat.mode & 0o777) !== privateDir))) {
+    m.fail("UNSAFE_DIRECTORY");
+  }
+}
+
+function ensureRoot(root) {
+  const resolved = path.resolve(root);
+  if (resolved === path.parse(resolved).root) m.fail("UNSAFE_ROOT");
+  const parts = resolved.slice(1).split(path.sep);
+  let current = path.sep;
+  for (const [i, part] of parts.entries()) {
+    current = path.join(current, part);
+    ensureDirectory(current, i === parts.length - 1);
+  }
+  return resolved;
+}
+
+function safeFile(stat) {
+  if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o777) !== privateFile || stat.nlink !== 1) {
+    m.fail("UNSAFE_FILE");
+  }
+  if (stat.size > m.MAX_BYTES) m.fail("PAYLOAD_LIMIT");
+}
+
+function readFile(file) {
+  const stat = lstat(file);
+  if (!stat) return null;
+  safeFile(stat);
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | noFollow);
+  try {
+    safeFile(fs.fstatSync(fd));
+    const data = fs.readFileSync(fd);
+    if (data.length > m.MAX_BYTES) m.fail("PAYLOAD_LIMIT");
+    return data;
+  } finally { fs.closeSync(fd); }
+}
+
+function parse(data) {
+  try { return JSON.parse(data.toString("utf8")); }
+  catch { m.fail("INVALID_ARCHIVE_JSON"); }
+}
+
+function syncDirectory(dir) {
+  const fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | noFollow);
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function atomicWrite(file, bytes, beforePublish = () => {}) {
+  const data = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (data.length > m.MAX_BYTES) m.fail("PAYLOAD_LIMIT");
+  const existing = lstat(file);
+  if (existing) safeFile(existing);
+  const temporary = path.join(path.dirname(file), ".tmp-" + crypto.randomUUID());
+  let fd;
+  let created = false;
+  try {
+    fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, privateFile);
+    created = true;
+    fs.fchmodSync(fd, privateFile);
+    fs.writeFileSync(fd, data);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    beforePublish();
+    fs.renameSync(temporary, file);
+    created = false;
+    syncDirectory(path.dirname(file));
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    if (created) fs.unlinkSync(temporary);
+  }
+}
+
+function json(value) { return JSON.stringify(value) + "\n"; }
+
+function defaultRoot() {
+  const dataHome = process.env.XDG_DATA_HOME;
+  return path.join(dataHome && path.isAbsolute(dataHome) ? dataHome : path.join(os.homedir(), ".local", "share"),
+    "chatgpt-community", "local-history");
+}
+
+class ArchiveStore {
+  constructor({ root = defaultRoot(), now = () => new Date() } = {}) {
+    if (typeof root !== "string" || !path.isAbsolute(root)) m.fail("UNSAFE_ROOT");
+    this.root = path.resolve(root);
+    this.now = now;
+  }
+
+  account(identity) {
+    const key = m.identityKey(identity);
+    const root = ensureRoot(this.root);
+    const version = path.join(root, "v1");
+    const accounts = path.join(version, "accounts");
+    const account = path.join(accounts, key);
+    for (const dir of [version, accounts, account, path.join(account, "conversations"), path.join(account, "projects")]) {
+      ensureDirectory(dir, true);
+    }
+    return { key, account };
+  }
+
+  withLock(identity, work) {
+    const context = this.account(identity);
+    const lock = path.join(context.account, ".writer.lock");
+    let fd;
+    try {
+      fd = fs.openSync(lock, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow, privateFile);
+    } catch (error) {
+      if (error.code === "EEXIST") m.fail("ARCHIVE_BUSY");
+      throw error;
+    }
+    try { return work(context); }
+    finally { fs.closeSync(fd); fs.unlinkSync(lock); }
+  }
+
+  readSnapshot(context, key) {
+    const dir = path.join(context.account, "conversations", key);
+    if (!lstat(dir)) return null;
+    ensureDirectory(dir, true);
+    const bytes = readFile(path.join(dir, "conversation.json"));
+    if (!bytes) return null;
+    return { dir, bytes, snapshot: m.validateSnapshot(parse(bytes), context.key, key) };
+  }
+
+  getRevision(identity, conversationId) {
+    const context = this.account(identity);
+    const saved = this.readSnapshot(context, m.hash(m.id(conversationId)));
+    return saved ? { exists: true, revision: saved.snapshot.revision, projectId: saved.snapshot.projectId } : { exists: false, revision: null, projectId: null };
+  }
+
+  derive(saved) {
+    const { dir, bytes, snapshot } = saved;
+    const digest = m.hash(bytes);
+    const meta = {
+      schemaVersion: m.SCHEMA_VERSION, conversationId: snapshot.conversationId,
+      projectId: snapshot.projectId, title: m.titleText(snapshot.payload.title),
+      capturedAt: snapshot.capturedAt, revision: snapshot.revision, canonicalSha256: digest,
+    };
+    const markdown = m.renderMarkdown(snapshot, digest);
+    for (const [name, content] of [["conversation.md", markdown], ["metadata.json", json(meta)]]) {
+      const file = path.join(dir, name);
+      const old = readFile(file);
+      if (!old || !old.equals(Buffer.from(content))) atomicWrite(file, content);
+    }
+    return meta;
+  }
+
+  readIndex(context) {
+    const bytes = readFile(path.join(context.account, "index.json"));
+    if (!bytes) return null;
+    let value;
+    try { value = parse(bytes); } catch { return null; }
+    if (!m.record(value) || value.schemaVersion !== m.SCHEMA_VERSION ||
+        value.identityKey !== context.key || !m.record(value.conversations) ||
+        !m.record(value.projects)) return null;
+    return value;
+  }
+
+  writeIndex(context, index) {
+    const file = path.join(context.account, "index.json");
+    const bytes = json(index);
+    const old = readFile(file);
+    if (!old || !old.equals(Buffer.from(bytes))) atomicWrite(file, bytes);
+  }
+
+  rebuild(context) {
+    const index = { schemaVersion: m.SCHEMA_VERSION, identityKey: context.key,
+      conversations: Object.create(null), projects: Object.create(null) };
+    for (const key of fs.readdirSync(path.join(context.account, "conversations")).sort()) {
+      if (!/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ARCHIVE_ENTRY");
+      const saved = this.readSnapshot(context, key);
+      if (saved) index.conversations[key] = this.derive(saved);
+    }
+    for (const key of fs.readdirSync(path.join(context.account, "projects")).sort()) {
+      if (!/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ARCHIVE_ENTRY");
+      const dir = path.join(context.account, "projects", key);
+      ensureDirectory(dir, true);
+      const bytes = readFile(path.join(dir, "project.json"));
+      if (!bytes) continue;
+      const project = parse(bytes);
+      if (!m.record(project) || project.schemaVersion !== m.SCHEMA_VERSION ||
+          project.identityKey !== context.key || m.hash(m.id(project.projectId)) !== key) m.fail("INVALID_PROJECT");
+      index.projects[key] = project;
+    }
+    this.writeIndex(context, index);
+    return index;
+  }
+
+  recover(identity) {
+    return this.withLock(identity, context => {
+      const index = this.rebuild(context);
+      return { conversations: Object.keys(index.conversations).length, projects: Object.keys(index.projects).length };
+    });
+  }
+
+  saveConversation(identity, detail, assertCurrent = () => {}) {
+    assertCurrent();
+    const snapshot = m.makeSnapshot(identity, detail, this.now);
+    return this.withLock(identity, context => {
+      const key = m.hash(snapshot.conversationId);
+      const previous = this.readSnapshot(context, key);
+      const changed = !previous || m.contentDigest(previous.snapshot) !== m.contentDigest(snapshot);
+      const dir = path.join(context.account, "conversations", key);
+      ensureDirectory(dir, true);
+      const bytes = changed ? Buffer.from(json(snapshot)) : previous.bytes;
+      assertCurrent();
+      if (changed) atomicWrite(path.join(dir, "conversation.json"), bytes, assertCurrent);
+      // После публикации JSON ошибки представлений не отменяют каноническую запись.
+      try {
+        const meta = this.derive({ dir, bytes, snapshot: changed ? snapshot : previous.snapshot });
+        const index = this.readIndex(context) ?? this.rebuild(context);
+        index.conversations[key] = meta;
+        this.writeIndex(context, index);
+        return { changed, derivedReady: true };
+      } catch {
+        return { changed, derivedReady: false };
+      }
+    });
+  }
+
+  saveProject(identity, project, assertCurrent = () => {}) {
+    assertCurrent();
+    const value = m.makeProject(identity, project);
+    return this.withLock(identity, context => {
+      const key = m.hash(value.projectId);
+      const dir = path.join(context.account, "projects", key);
+      ensureDirectory(dir, true);
+      const file = path.join(dir, "project.json");
+      const bytes = Buffer.from(json(value));
+      const old = readFile(file);
+      const changed = !old || !old.equals(bytes);
+      assertCurrent();
+      if (changed) atomicWrite(file, bytes, assertCurrent);
+      try {
+        const index = this.readIndex(context) ?? this.rebuild(context);
+        index.projects[key] = value;
+        this.writeIndex(context, index);
+        return { changed, derivedReady: true };
+      } catch { return { changed, derivedReady: false }; }
+    });
+  }
+}
+
+module.exports = { ArchiveStore, defaultRoot };
