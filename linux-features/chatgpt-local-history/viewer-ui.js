@@ -2,11 +2,11 @@
 
 const HTML = '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Локальная история ChatGPT</title><link rel="stylesheet" href="/viewer.css"><script defer src="/viewer.js"></script></head><body><header><strong>Локальная история ChatGPT</strong><span>Только чтение - локальные данные</span></header><main><aside><form id="filters"><label for="search">Поиск по названию</label><div class="row"><input id="search" maxlength="200" placeholder="Найти чат"><button>Найти</button></div><label for="project">Проект</label><select id="project"><option value="">Все проекты</option><option value="none">Вне проектов</option></select></form><div id="catalog-status" role="status"></div><nav id="catalog"></nav><div class="row paging"><button id="catalog-prev">Назад</button><button id="catalog-next">Далее</button><button id="refresh">Обновить</button></div></aside><section id="reader"><div id="empty">Выбери беседу в списке слева.</div><div id="chat" hidden><div class="chat-head"><h1 id="title"></h1><p id="details"></p><label for="branch">Ветка беседы</label><select id="branch"></select><p id="branch-note"></p><div class="row paging"><button id="prev">Назад</button><span id="position"></span><button id="next">Далее</button></div></div><div id="messages"></div><div class="row paging"><button id="prev-bottom">Назад</button><button id="next-bottom">Далее</button></div></div><div id="error" role="alert"></div></section></main></body></html>';
 
-const CSS = ':root{color-scheme:light dark;font:15px/1.6 system-ui,sans-serif;--line:color-mix(in srgb,CanvasText 15%,Canvas);--muted:color-mix(in srgb,CanvasText 65%,Canvas);--surface:color-mix(in srgb,CanvasText 5%,Canvas)}*{box-sizing:border-box}body{margin:0;background:Canvas;color:CanvasText}header{height:56px;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);gap:10px}header span,#details,#branch-note,#catalog-status{font-size:13px;color:var(--muted)}main{display:grid;grid-template-columns:minmax(240px,28%) minmax(0,1fr);height:calc(100vh - 56px)}aside{border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;min-height:0;gap:12px}form{display:grid;gap:7px}label{font-size:13px;color:var(--muted)}.row{display:flex;gap:8px;align-items:center}.row input{min-width:0;flex:1}button,input,select{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);border-radius:8px;padding:6px 10px}select{max-width:100%}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover:not(:disabled),button[aria-current=true]{background:var(--surface)}nav{overflow:auto;flex:1}nav button{display:block;width:100%;text-align:left;border:0;margin:2px 0;overflow-wrap:anywhere}nav small{display:block;color:var(--muted);font-size:12px}#reader{overflow:auto;min-width:0;padding:24px clamp(16px,4vw,70px)}.chat-head{border-bottom:1px solid var(--line);padding-bottom:14px}h1{font-size:23px;margin:0 0 6px;overflow-wrap:anywhere}h2,h3,h4{line-height:1.35}article{margin:24px 0;overflow-wrap:anywhere}article.user{background:var(--surface);border-radius:14px;padding:14px 18px;margin-left:12%}article.assistant{padding:0 4px}article header{height:auto;justify-content:space-between;padding:0 0 6px;border:0;font-size:12px;color:var(--muted)}article p{margin:8px 0;white-space:pre-wrap}pre{overflow:auto;white-space:pre-wrap;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px}code{font:0.91em ui-monospace,monospace;background:var(--surface);border-radius:4px}pre code{background:none}table{border-collapse:collapse;display:block;max-width:100%;overflow:auto;margin:12px 0}td,th{border:1px solid var(--line);padding:7px 10px;text-align:left}blockquote{border-left:3px solid var(--line);padding-left:12px;margin:8px 0;color:var(--muted)}.notice{color:var(--muted);font-size:13px}#error{color:#c24c45;margin:12px 0;white-space:pre-wrap}.paging{flex-wrap:wrap}#position{font-size:13px;color:var(--muted)}[hidden]{display:none!important}.visual-preview{border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0}.visual-preview summary{cursor:pointer;font-size:14px}.visual-body{display:grid;gap:12px;margin-top:12px}.visual-card,.visual-box,.visual-row,.visual-col,.visual-grid-item{min-width:0;display:flex;flex-direction:column;gap:8px}.visual-card{border:1px solid var(--line);border-radius:12px;padding:14px}.visual-row{flex-direction:row;align-items:center}.visual-grid{display:grid;gap:12px;min-width:0}.visual-title{font-weight:600}.visual-caption{font-size:12px;color:var(--muted)}.visual-badge{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:2px 8px;align-self:start}.visual-divider{border:0;border-top:1px solid var(--line);width:100%}.visual-spacer{flex:1}.visual-svg{max-width:100%;width:100%;height:auto;max-height:400px;display:block;overflow:hidden}.visual-icon{flex-shrink:0}';
+const CSS = ':root{color-scheme:light dark;font:15px/1.6 system-ui,sans-serif;--line:color-mix(in srgb,CanvasText 15%,Canvas);--muted:color-mix(in srgb,CanvasText 65%,Canvas);--surface:color-mix(in srgb,CanvasText 5%,Canvas)}*{box-sizing:border-box}body{margin:0;background:Canvas;color:CanvasText}header{height:56px;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);gap:10px}header span,#details,#branch-note,#catalog-status{font-size:13px;color:var(--muted)}main{display:grid;grid-template-columns:minmax(240px,28%) minmax(0,1fr);height:calc(100vh - 56px)}aside{border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;min-height:0;gap:12px}form{display:grid;gap:7px}label{font-size:13px;color:var(--muted)}.row{display:flex;gap:8px;align-items:center}.row input{min-width:0;flex:1}button,input,select{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);border-radius:8px;padding:6px 10px}select{max-width:100%}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover:not(:disabled),button[aria-current=true]{background:var(--surface)}nav{overflow:auto;flex:1}nav button{display:block;width:100%;text-align:left;border:0;margin:2px 0;overflow-wrap:anywhere}nav small{display:block;color:var(--muted);font-size:12px}#reader{overflow:auto;min-width:0;padding:24px clamp(16px,4vw,70px)}.chat-head{border-bottom:1px solid var(--line);padding-bottom:14px}h1{font-size:23px;margin:0 0 6px;overflow-wrap:anywhere}h2,h3,h4{line-height:1.35}article{margin:24px 0;overflow-wrap:anywhere}article.user{background:var(--surface);border-radius:14px;padding:14px 18px;margin-left:12%}article.assistant{padding:0 4px}article header{height:auto;justify-content:space-between;padding:0 0 6px;border:0;font-size:12px;color:var(--muted)}article p{margin:8px 0;white-space:pre-wrap}pre{overflow:auto;white-space:pre-wrap;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px}code{font:0.91em ui-monospace,monospace;background:var(--surface);border-radius:4px}pre code{background:none}table{border-collapse:collapse;display:block;max-width:100%;overflow:auto;margin:12px 0}td,th{border:1px solid var(--line);padding:7px 10px;text-align:left}blockquote{border-left:3px solid var(--line);padding-left:12px;margin:8px 0;color:var(--muted)}.notice{color:var(--muted);font-size:13px}#error{color:#c24c45;margin:12px 0;white-space:pre-wrap}.paging{flex-wrap:wrap}#position{font-size:13px;color:var(--muted)}[hidden]{display:none!important}.visual-preview{border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0}.visual-preview summary{cursor:pointer;font-size:14px}.visual-body{display:grid;gap:12px;margin-top:12px}.visual-card,.visual-box,.visual-row,.visual-col,.visual-grid-item{min-width:0;display:flex;flex-direction:column;gap:8px}.visual-card{border:1px solid var(--line);border-radius:12px;padding:14px}.visual-row{flex-direction:row;align-items:center}.visual-grid{display:grid;gap:12px;min-width:0}.visual-title{font-weight:600}.visual-caption{font-size:12px;color:var(--muted)}.visual-badge{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:2px 8px;align-self:start}.visual-divider{border:0;border-top:1px solid var(--line);width:100%}.visual-spacer{flex:1}.visual-svg{max-width:100%;width:100%;height:auto;max-height:400px;display:block;overflow:hidden}.visual-icon{flex-shrink:0}.visual-control{display:flex;align-items:center;gap:12px;color:CanvasText}.visual-control input[type=range]{flex:1;min-width:0;accent-color:#289458}.visual-value{font-variant-numeric:tabular-nums;min-width:3ch;text-align:right}';
 
 // Собственный ограниченный рендерер. Только textContent/createElement.
 // Нет HTML из архива, внешних ссылок, загрузки медиа или исполнения компонентов.
-function viewerScript() {
+function viewerScript(runtime) {
   const $ = id => document.getElementById(id);
   const el = (tag, text, cls) => {
     const node = document.createElement(tag);
@@ -85,7 +85,7 @@ function viewerScript() {
 
   // Данные предварительно разобраны в worker. Ни один тег или CSS-селектор
   // из архива не используется как HTML. Здесь также фиксирован набор узлов.
-  function visual(parent, node, inSvg = false) {
+  function visual(parent, node, inSvg = false, change = null) {
     if (typeof node === "string") {
       if (inSvg) parent.append(document.createTextNode(node));
       else inline(parent, node);
@@ -116,9 +116,28 @@ function viewerScript() {
         if (!p.viewBox) shape.setAttribute("viewBox", "0 0 320 180");
       }
       if (tag === "text" && !p.fill) shape.setAttribute("fill", "currentColor");
-      for (const child of node.children) visual(shape, child, true);
+      for (const child of node.children) visual(shape, child, true, change);
       parent.append(shape);
       return;
+    }
+    if (change && ["slider","checkbox"].includes(tag)) {
+      const holder = el("label", undefined, "visual-control");
+      const input = el("input");
+      input.dataset.binding=p.binding;
+      input.type=tag==="slider"?"range":"checkbox";
+      input.setAttribute("aria-label",typeof p.label==="string"?p.label:(tag==="slider"?"Локальный ползунок":"Локальный переключатель"));
+      if(tag==="slider"){
+        input.min=String(p.min);input.max=String(p.max);input.step=String(p.step);input.value=String(p.value);
+        const value=el("span",String(p.value),"visual-value");
+        input.addEventListener("input",()=>{value.textContent=input.value;});
+        holder.append(input,value);
+      }else{
+        input.checked=p.checked;holder.append(input);
+        if(typeof p.label==="string")holder.append(document.createTextNode(p.label));
+        for(const child of node.children)visual(holder,child,false,change);
+      }
+      input.addEventListener("change",()=>change(p.binding,tag==="slider"?Number(input.value):input.checked));
+      parent.append(holder);return;
     }
     const map = { card:"div", grid:"div", "grid-item":"div", box:"div", row:"div", col:"div",
       text:"span", title:"div", caption:"div", label:"span", bold:"strong", italic:"em", badge:"span",
@@ -185,7 +204,7 @@ function viewerScript() {
       item.setAttribute("aria-label", typeof p.name === "string" ? p.name : "Иконка");
     }
     if (tag === "badge" && typeof p.label === "string") item.textContent = p.label;
-    for (const child of node.children) visual(item, child);
+    for (const child of node.children) visual(item, child, false, change);
     parent.append(item);
   }
 
@@ -280,6 +299,36 @@ function viewerScript() {
       else article.append(el("p", message.text));
       if (message.structured) {
         article.append(el("p", "Интерактивный ответ: текстовое представление.", "notice"));
+        if (message.interactive && runtime) {
+          const preview=el("details",undefined,"visual-preview");
+          preview.append(el("summary","Локальная интерактивная модель"));
+          preview.append(el("p","Вычисления выполняются локально. Состояние не записывается в архив. Ползунки пересчитываются после отпускания.","notice"));
+          const body=el("div",undefined,"visual-body"), warning=el("p","","notice");
+          let state=runtime.initial(message.interactive);
+          function update(next,focus) {
+            try {
+              const blocks=runtime.render(message.interactive,next);
+              const fragment=document.createDocumentFragment();
+              for(const block of blocks)visual(fragment,block,false,(key,value)=>{
+                if(!Object.hasOwn(state,key))return;
+                const changed=Object.assign(Object.create(null),state);changed[key]=value;
+                update(changed,key);
+              });
+              body.replaceChildren(fragment);state=next;warning.textContent="";
+              if(focus)for(const input of body.querySelectorAll("input"))if(input.dataset.binding===focus){input.focus({preventScroll:true});break;}
+            }catch{
+              warning.textContent="Не удалось вычислить модель в этих пределах. Последнее корректное состояние сохранено.";
+              for(const input of body.querySelectorAll("input")){
+                const key=input.dataset.binding;
+                if(!Object.hasOwn(state,key))continue;
+                if(input.type==="checkbox")input.checked=state[key];
+                else { input.value=String(state[key]); if(input.nextElementSibling)input.nextElementSibling.textContent=input.value; }
+              }
+            }
+          }
+          preview.append(body,warning);article.append(preview);
+          update(state);
+        }
         if (message.visuals?.length) {
           const preview = el("details", undefined, "visual-preview");
           preview.append(el("summary", "Визуальные блоки (статический просмотр)"));

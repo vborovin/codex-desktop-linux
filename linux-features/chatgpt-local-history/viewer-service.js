@@ -4,6 +4,9 @@ const crypto = require("node:crypto");
 const m = require("./archive-model.js");
 const { createArchiveWorkerStore } = require("./archive-worker.js");
 const { HTML, CSS, viewerScript } = require("./viewer-ui.js");
+const { localExpressions } = require("./viewer-expressions.js");
+const { localInteractive } = require("./viewer-interactive.js");
+const { safeSvgAttribute } = require("./viewer-visuals.js");
 
 const ORIGIN = "https://local-history.invalid";
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; " +
@@ -60,7 +63,7 @@ function createViewerService({ electron, verifySender, workerSource, makeStore =
     const url = new URL(request.url);
     if (url.pathname === "/") return response(HTML, "text/html; charset=utf-8");
     if (url.pathname === "/viewer.css") return response(CSS, "text/css; charset=utf-8");
-    if (url.pathname === "/viewer.js") return response("(" + viewerScript.toString() + ")();", "text/javascript; charset=utf-8");
+    if (url.pathname === "/viewer.js") return response("(" + viewerScript.toString() + ")((" + localInteractive.toString() + ")((" + localExpressions.toString() + ")(),(" + safeSvgAttribute.toString() + ")));", "text/javascript; charset=utf-8");
     if (item.inFlight) return json({ ok: false, code: "VIEWER_BUSY" }, 429);
     try {
       const offset = Number(url.searchParams.get("offset") ?? 0);

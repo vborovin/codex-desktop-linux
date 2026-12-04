@@ -176,6 +176,12 @@ test("изолированный сеанс обслуживает только 
   const html = await protocolHandler(new Request(ORIGIN + "/"));
   assert.equal(html.headers.get("content-security-policy"), CSP);
   assert.match(await html.text(), /Локальная история ChatGPT/);
+  const js = await protocolHandler(new Request(ORIGIN + "/viewer.js"));
+  const script = await js.text();
+  assert.equal(js.headers.get("content-security-policy"), CSP);
+  assert.doesNotThrow(() => new Function(script));
+  assert.match(script, /function localExpressions\(/);
+  assert.match(script, /function localInteractive\(/);
   const page = await protocolHandler(new Request(ORIGIN + "/api/page?key=" + f.key));
   assert.equal((await page.json()).value.messages[1].text, "**Ответ**");
   assert.equal((await protocolHandler(new Request("https://example.org/"))).status, 403);
@@ -232,4 +238,103 @@ test("неподдержанные, динамические и опасные �
     '<card>' + 'x'.repeat(65536) + '</card>',
   ];
   for (const value of rejected) assert.deepEqual(staticVisuals([value]), [], value.slice(0, 100));
+});
+
+
+const { compileInteractive, localInteractive } = require("./viewer-interactive.js");
+const { localExpressions } = require("./viewer-expressions.js");
+const { safeSvgAttribute } = require("./viewer-visuals.js");
+const local = localInteractive(localExpressions(), safeSvgAttribute);
+
+const modelSource = [
+  "Пример расчетной модели.",
+  "{@body const [rate,setRate]=DIL.useState(7)}",
+  "{@body const [ticks,setTicks]=DIL.useState(60)}",
+  "{@body const vals=Array.from({length:60},(_,i)=>Math.floor((i+1)*rate/60)-Math.floor(i*rate/60))}",
+  '<card gap={3}>',
+  '<row><label>Расход</label><spacer/>**{rate} ед.**</row>',
+  '<slider min={1} max={60} step={1} value={rate} onChange={setRate}/>',
+  '<slider min={0} max={60} value={ticks} onChange={setTicks}/>',
+  '<svg viewBox="0 0 320 66" width="100%">',
+  '{#each vals as v,i}',
+  '<rect x={5+i*5.2} y={17} width="4" height="28" rx="1" fill={i>=ticks?"#94a3b8":v>0?"#16a34a":"#64748b"} opacity={i>=ticks?.15:v>0?1:.22}/>',
+  '{/each}',
+  '<text x="5" y="61" fill="currentColor">0</text>',
+  '<path d={' + "\x60M\x24{5+ticks*5.2} 7 V49\x60" + '} stroke="currentColor" strokeWidth="1.5"/>',
+  '</svg>',
+  '<grid columns={2}><grid-item><title>{Math.floor(rate*ticks/60)} ед.</title></grid-item>',
+  '<grid-item><title>{rate*ticks%60}/60</title></grid-item></grid>',
+  '</card>',
+].join("\n");
+function flatten(nodes) {
+  return nodes.flatMap(n=>typeof n==="string"?[n]:[n,...flatten(n.children)]);
+}
+
+test("локальная модель расхода: два ползунка, вычисления и 60 динамических фигур", () => {
+  const program=compileInteractive([modelSource]);
+  assert.ok(program);
+  const state=local.initial(program);
+  const first=flatten(local.render(program,state));
+  assert.equal(first.filter(n=>n.tag==="rect").length,60);
+  assert.equal(first.filter(n=>n.tag==="rect"&&n.props.fill==="#16a34a").length,7);
+  assert.equal(first.find(n=>n.tag==="path").props.d,"M317 7 V49");
+  assert.ok(first.includes("7 ед."));
+  const next=flatten(local.render(program,{rate:13,ticks:29}));
+  assert.ok(next.includes("6 ед."));
+  assert.ok(next.includes("17/60"));
+  assert.equal(next.filter(n=>n.tag==="rect"&&n.props.fill==="#16a34a").length,6);
+  assert.equal(next.find(n=>n.tag==="path").props.d,"M155.8 7 V49");
+  assert.deepEqual({...state},{rate:7,ticks:60});
+  assert.equal(next.filter(n=>n.tag==="slider")[0].props.binding,"rate");
+  assert.throws(()=>local.render(program,{rate:100,ticks:29}));
+});
+
+test("логическое состояние переключателя и вычисляемая подпись", () => {
+  const program=compileInteractive(['{@body const [enabled,setEnabled]=DIL.useState(false)}\n<card><checkbox checked={enabled} onChange={setEnabled}>Режим</checkbox><title>{enabled?"Вкл":"Выкл"}</title></card>']);
+  assert.ok(program);
+  assert.ok(flatten(local.render(program,local.initial(program))).includes("Выкл"));
+  assert.ok(flatten(local.render(program,{enabled:true})).includes("Вкл"));
+  assert.throws(()=>local.render(program,{enabled:1}));
+});
+
+test("worker передает ограниченное дерево, а не сохраненный программный код", async t => {
+  const f=fixture(t),d=detail();
+  d.payload.mapping.a.message.content.parts=[modelSource];
+  f.store.saveConversation(identity,d);
+  const worker=createArchiveWorkerStore({identity,root:f.root,source:workerSource(),readOnly:true});
+  t.after(()=>worker.close());
+  const page=await worker.viewerPage(identity,{key:f.key});
+  const program=page.messages[1].interactive;
+  assert.ok(program);
+  assert.doesNotMatch(JSON.stringify(program),/DIL\.useState|=>|нельзя выполнять/);
+  assert.equal(flatten(local.render(program,local.initial(program))).filter(n=>n.tag==="rect").length,60);
+});
+
+test("грамматика не допускает произвольный JS, свойства объектов и внешние действия", () => {
+  const expr=localExpressions(),names=new Set(["rate"]);
+  for(const s of ["fetch('https://example.org')","window.location","rate.constructor","Math.random()","Math['floor'](1)","rate=1","(()=>1)()","Array.from({length:1})","rate[0]","new Date()","1;2","1**2","globalThis","this","1/0"]) {
+    assert.throws(()=>expr.evaluate(expr.parse(s,names),{rate:7},{steps:500}),undefined,s);
+  }
+  for(const input of [
+    modelSource.replace("onChange={setRate}","onChange={v=>setRate(v)}"),
+    modelSource.replace("onChange={setRate}","onChange={setTicks}"),
+    modelSource.replace("length:60","length:121"),
+    modelSource.replace('fill={i>=ticks?"#94a3b8":v>0?"#16a34a":"#64748b"}','fill={"url(https://example.org/x)"}'),
+    modelSource.replace("<slider min={1}","<slider min={1} onClick={setRate}"),
+    modelSource.replace("DIL.useState(7)","DIL.useState({})"),
+    modelSource.replace("step={1}","step={0}"),
+    "~~~html\n"+modelSource+"\n~~~",
+  ]) assert.equal(compileInteractive([input]),null,input.slice(0,100));
+});
+
+test("ограничены глубина, объем вывода и число вычислительных операций", () => {
+  const e=localExpressions();
+  assert.throws(()=>e.parse("(".repeat(60)+"1"+")".repeat(60)));
+  assert.throws(()=>e.evaluate(e.parse("1+2+3"),{}, {steps:2}));
+  const huge=modelSource.replace("{/each}","{/each}".repeat(1)).replace("length:60","length:120")
+    .replace("<rect x=", "<rect/><rect/><rect/><rect x=");
+  assert.equal(compileInteractive([huge]),null);
+  const failLater=compileInteractive(["{@body const [n,setN]=DIL.useState(1)}\n<card><slider min={0} max={10} value={n} onChange={setN}/><title>{1/n}</title></card>"]);
+  assert.ok(failLater);
+  assert.throws(()=>local.render(failLater,{n:0}));
 });

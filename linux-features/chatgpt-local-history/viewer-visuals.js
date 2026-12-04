@@ -15,9 +15,6 @@ const SVG_ATTRS = new Set(["viewBox", "width", "height", "x", "y", "x1", "x2", "
   "pathLength", "strokeDasharray", "strokeDashoffset", "preserveAspectRatio"]);
 const MAX_SOURCE = 65536, MAX_NODES = 320, MAX_DEPTH = 16, MAX_BLOCKS = 12;
 const NUMBER = /^-?(?:\d+(?:\.\d*)?|\.\d+)$/;
-const PAINT = /^(?:none|currentColor|transparent|#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,24})$/;
-const NUMBERS = /^[\d\s.,+\-eE%]+$/;
-const LENGTH = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:px|pt|rem|em|%)?$/;
 
 function literal(value) {
   if (value === "true") return true;
@@ -27,6 +24,9 @@ function literal(value) {
 }
 
 function safeSvgAttribute(key, value) {
+  const LENGTH = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:px|pt|rem|em|%)?$/;
+  const NUMBERS = /^[\d\s.,+\-eE%]+$/;
+  const PAINT = /^(?:none|currentColor|transparent|#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,24})$/;
   if (typeof value !== "string" && typeof value !== "number") return false;
   const s = String(value);
   if (s.length > (key === "d" || key === "points" ? 8192 : 256)) return false;
@@ -42,7 +42,7 @@ function safeSvgAttribute(key, value) {
   return NUMBERS.test(s);
 }
 
-function parseAt(source, start, budget) {
+function parseAt(source, start, budget, dynamic = null) {
   let i = start;
   function space() { while (i < source.length && /\s/.test(source[i])) i++; }
   function name() {
@@ -51,7 +51,7 @@ function parseAt(source, start, budget) {
     i += match[0].length;
     return match[0];
   }
-  function value() {
+  function value(key, names) {
     const ch = source[i];
     if (ch === '"' || ch === "'") {
       const end = source.indexOf(ch, i + 1);
@@ -61,6 +61,16 @@ function parseAt(source, start, budget) {
       return result;
     }
     if (ch === "{") {
+      if (dynamic) {
+        const end = dynamic.expr.brace(source, i);
+        const body = source.slice(i+1,end).trim();
+        i=end+1;
+        if (key === "onChange") {
+          if (!Object.hasOwn(dynamic.setters,body)) throw Error("setter");
+          return { setter: dynamic.setters[body] };
+        }
+        return { expr: dynamic.expr.parse(body,names) };
+      }
       const end = source.indexOf("}", i + 1);
       if (end < 0 || end - i > 80) throw Error("expression");
       const result = literal(source.slice(i + 1, end).trim());
@@ -72,50 +82,75 @@ function parseAt(source, start, budget) {
     i += match[0].length;
     return match[0];
   }
-  function element(depth, inSvg) {
+  function element(depth, inSvg, names = dynamic?.names) {
     if (++budget.count > MAX_NODES || depth > MAX_DEPTH || source[i++] !== "<") throw Error("limit");
     const tag = name(), svg = inSvg || tag === "svg";
-    if (!(svg ? SHAPES : LAYOUT).has(tag)) throw Error("unsupported");
+    const control = dynamic && !svg && ["slider","checkbox"].includes(tag);
+    if (!(svg ? SHAPES : LAYOUT).has(tag) && !control) throw Error("unsupported");
     const props = Object.create(null);
     space();
     while (source[i] !== ">" && !source.startsWith("/>", i)) {
       const key = name();
-      if (!(svg ? SVG_ATTRS : COMMON).has(key) || Object.hasOwn(props, key)) throw Error("attribute");
+      const allowed = control ? (tag==="slider" ? ["min","max","step","value","onChange"] : ["checked","onChange","label"]).includes(key) : (svg ? SVG_ATTRS : COMMON).has(key);
+      if (!allowed || Object.hasOwn(props, key)) throw Error("attribute");
       space();
       let v = true;
-      if (source[i] === "=") { i++; space(); v = value(); }
-      if (svg && !safeSvgAttribute(key, v)) throw Error("svg");
+      if (source[i] === "=") { i++; space(); v = value(key,names); }
+      if (svg && !(dynamic && v?.expr) && !safeSvgAttribute(key, v)) throw Error("svg");
       if (!svg && typeof v === "string" && v.length > 256) throw Error("attribute limit");
       props[key] = v;
       space();
     }
     if (source.startsWith("/>", i)) { i += 2; return { tag, props, children: [] }; }
     if (source[i++] !== ">") throw Error("tag");
-    const children = [];
-    while (i < source.length) {
-      if (source.startsWith("</", i)) {
-        i += 2;
-        if (name() !== tag) throw Error("closing");
-        space();
-        if (source[i++] !== ">") throw Error("closing");
-        return { tag, props, children };
+    return { tag, props, children: childrenOf(tag,depth,svg,names) };
+  }
+  function childrenOf(tag,depth,svg,names,each=false) {
+    if (depth>MAX_DEPTH) throw Error("depth");
+    const children=[];
+    while (i<source.length) {
+      if (each && source.startsWith("{/each}",i)) { i+=7; return children; }
+      if (!each && source.startsWith("</", i)) {
+        i+=2; if (name()!==tag) throw Error("closing");
+        space(); if(source[i++]!==">") throw Error("closing");
+        return children;
       }
-      if (source[i] === "<") children.push(element(depth + 1, svg));
-      else {
-        const end = source.indexOf("<", i);
-        const text = source.slice(i, end < 0 ? source.length : end);
-        // Не отображаем вычисляемые значения и условные ветви как готовые данные.
-        if (/[{}]/.test(text)) throw Error("expression");
-        if (text.trim()) {
-          if (svg && tag !== "text") throw Error("svg text");
-          children.push(text);
-        }
-        i += text.length;
+      if (dynamic && source.startsWith("{#each ",i)) {
+        const end=dynamic.expr.brace(source,i);
+        const match=/^#each\s+([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)(?:\s*,\s*([A-Za-z_$][\w$]*))?\s*$/.exec(source.slice(i+1,end));
+        if(!match || !dynamic.arrays.has(match[1]) || !dynamic.expr.validName(match[2]) ||
+          (match[3] && !dynamic.expr.validName(match[3])) || match[2]===match[3] ||
+          names.has(match[2]) || (match[3] && names.has(match[3]))) throw Error("each");
+        i=end+1;
+        const scope=new Set(names); scope.add(match[2]); if(match[3]) scope.add(match[3]);
+        if (++budget.count>MAX_NODES) throw Error("limit");
+        children.push({ loop:match[1], item:match[2], index:match[3]??null, children:childrenOf(tag,depth+1,svg,scope,true) });
+        continue;
       }
+      if (source[i]==="<") { children.push(element(depth+1,svg,names)); continue; }
+      if (dynamic && source[i]==="{") {
+        const end=dynamic.expr.brace(source,i);
+        if(svg && tag!=="text") throw Error("svg text");
+        if (++budget.count>MAX_NODES) throw Error("limit");
+        children.push({ expr:dynamic.expr.parse(source.slice(i+1,end),names) });
+        i=end+1; continue;
+      }
+      let end=source.indexOf("<",i);
+      if(end<0)end=source.length;
+      if(dynamic){const brace=source.indexOf("{",i);if(brace>=0)end=Math.min(end,brace);}
+      const text=source.slice(i,end);
+      if(/[{}]/.test(text))throw Error("expression");
+      // Сохраняем пробелы вокруг выражений внутри строк, но не пустые
+      // строки между элементами раскладки.
+      if(text.trim() || dynamic && tag==="text" && svg) {
+        if(svg && tag!=="text")throw Error("svg text");
+        children.push(text);
+      }
+      i=end;
     }
     throw Error("unterminated");
   }
-  const node = element(0, false);
+  const node = element(0, false, dynamic?.names);
   return { node, end: i };
 }
 
@@ -160,4 +195,4 @@ function staticVisuals(parts) {
   return blocks.map(block => block.node);
 }
 
-module.exports = { staticVisuals, safeSvgAttribute };
+module.exports = { staticVisuals, safeSvgAttribute, parseAt };
