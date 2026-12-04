@@ -193,3 +193,43 @@ test("код интерфейса синтаксически корректен 
   const preload = applyPreload('e.contextBridge.exposeInMainWorld("codexWindowType",t),e.contextBridge.exposeInMainWorld("electronBridge",n)');
   assert.match(preload, /openViewer:\(\)=>e\.ipcRenderer\.invoke\("community:local-history-v1","openViewer"\)/);
 });
+
+
+test("статические карточки и SVG читаются как дерево данных, без исполнения JS", () => {
+  const { staticVisuals } = require("./viewer-visuals.js");
+  const source = 'Текст\n<card gap={3}>\n<title size="lg">Заголовок</title>\n<row align="center"><badge color="success">Готово</badge><spacer/><box width="80%" height={3} background="#289458" radius="full"/></row>\n<svg viewBox="0 0 320 60" width="100%"><rect x={10} y={5} width="100" height={20} fill="#289458"/><text x="15" y="18" fill="currentColor">Число</text></svg>\n</card>\nТекст после';
+  const blocks = staticVisuals([source]);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].tag, "card");
+  assert.equal(blocks[0].props.gap, 3);
+  assert.equal(blocks[0].children[2].tag, "svg");
+  assert.equal(blocks[0].children[2].children[0].props.x, 10);
+  const d = detail();
+  d.payload.mapping.a.message.content.parts = [source];
+  const result = conversationPage(m.makeSnapshot(identity, d));
+  assert.equal(result.messages[1].text, "**Ответ**");
+  assert.equal(result.messages[1].visuals.length, 1);
+  assert.doesNotMatch(JSON.stringify(result), /нельзя выполнять/);
+});
+
+test("неподдержанные, динамические и опасные блоки не извлекаются", () => {
+  const { staticVisuals } = require("./viewer-visuals.js");
+  const rejected = [
+    '<card><text>{window.location}</text></card>',
+    '<card><button onClick={()=>fetch("https://example.org")}>Кнопка</button></card>',
+    '<card><text onClick="alert(1)">Текст</text></card>',
+    '<card><svg><script>alert(1)</script></svg></card>',
+    '<svg viewBox="0 0 10 10"><image href="https://example.org/x"/></svg>',
+    '<svg viewBox="0 0 10 10"><rect fill="url(https://example.org/x)"/></svg>',
+    '<svg><foreignObject>Текст</foreignObject></svg>',
+    '<card style="background:url(https://example.org)">Текст</card>',
+    '<card><text>Незакрытый</card>',
+    '{@body const [n,setN]=DIL.useState(1)}\n<card><title>Статическое название</title></card>',
+    '<card><row gap={2+3}>Значение</row></card>',
+    '~~~html\n<card><title>Пример</title></card>\n~~~',
+    '<card>\n' + '<box>'.repeat(20) + 'Глубоко' + '</box>'.repeat(20) + '\n</card>',
+    '<card>' + '<box/>'.repeat(321) + '</card>',
+    '<card>' + 'x'.repeat(65536) + '</card>',
+  ];
+  for (const value of rejected) assert.deepEqual(staticVisuals([value]), [], value.slice(0, 100));
+});

@@ -2,7 +2,7 @@
 
 const HTML = '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Локальная история ChatGPT</title><link rel="stylesheet" href="/viewer.css"><script defer src="/viewer.js"></script></head><body><header><strong>Локальная история ChatGPT</strong><span>Только чтение - локальные данные</span></header><main><aside><form id="filters"><label for="search">Поиск по названию</label><div class="row"><input id="search" maxlength="200" placeholder="Найти чат"><button>Найти</button></div><label for="project">Проект</label><select id="project"><option value="">Все проекты</option><option value="none">Вне проектов</option></select></form><div id="catalog-status" role="status"></div><nav id="catalog"></nav><div class="row paging"><button id="catalog-prev">Назад</button><button id="catalog-next">Далее</button><button id="refresh">Обновить</button></div></aside><section id="reader"><div id="empty">Выбери беседу в списке слева.</div><div id="chat" hidden><div class="chat-head"><h1 id="title"></h1><p id="details"></p><label for="branch">Ветка беседы</label><select id="branch"></select><p id="branch-note"></p><div class="row paging"><button id="prev">Назад</button><span id="position"></span><button id="next">Далее</button></div></div><div id="messages"></div><div class="row paging"><button id="prev-bottom">Назад</button><button id="next-bottom">Далее</button></div></div><div id="error" role="alert"></div></section></main></body></html>';
 
-const CSS = ':root{color-scheme:light dark;font:15px/1.6 system-ui,sans-serif;--line:color-mix(in srgb,CanvasText 15%,Canvas);--muted:color-mix(in srgb,CanvasText 65%,Canvas);--surface:color-mix(in srgb,CanvasText 5%,Canvas)}*{box-sizing:border-box}body{margin:0;background:Canvas;color:CanvasText}header{height:56px;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);gap:10px}header span,#details,#branch-note,#catalog-status{font-size:13px;color:var(--muted)}main{display:grid;grid-template-columns:minmax(240px,28%) minmax(0,1fr);height:calc(100vh - 56px)}aside{border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;min-height:0;gap:12px}form{display:grid;gap:7px}label{font-size:13px;color:var(--muted)}.row{display:flex;gap:8px;align-items:center}.row input{min-width:0;flex:1}button,input,select{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);border-radius:8px;padding:6px 10px}select{max-width:100%}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover:not(:disabled),button[aria-current=true]{background:var(--surface)}nav{overflow:auto;flex:1}nav button{display:block;width:100%;text-align:left;border:0;margin:2px 0;overflow-wrap:anywhere}nav small{display:block;color:var(--muted);font-size:12px}#reader{overflow:auto;min-width:0;padding:24px clamp(16px,4vw,70px)}.chat-head{border-bottom:1px solid var(--line);padding-bottom:14px}h1{font-size:23px;margin:0 0 6px;overflow-wrap:anywhere}h2,h3,h4{line-height:1.35}article{margin:24px 0;overflow-wrap:anywhere}article.user{background:var(--surface);border-radius:14px;padding:14px 18px;margin-left:12%}article.assistant{padding:0 4px}article header{height:auto;justify-content:space-between;padding:0 0 6px;border:0;font-size:12px;color:var(--muted)}article p{margin:8px 0;white-space:pre-wrap}pre{overflow:auto;white-space:pre-wrap;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px}code{font:0.91em ui-monospace,monospace;background:var(--surface);border-radius:4px}pre code{background:none}table{border-collapse:collapse;display:block;max-width:100%;overflow:auto;margin:12px 0}td,th{border:1px solid var(--line);padding:7px 10px;text-align:left}blockquote{border-left:3px solid var(--line);padding-left:12px;margin:8px 0;color:var(--muted)}.notice{color:var(--muted);font-size:13px}#error{color:#c24c45;margin:12px 0;white-space:pre-wrap}.paging{flex-wrap:wrap}#position{font-size:13px;color:var(--muted)}[hidden]{display:none!important}';
+const CSS = ':root{color-scheme:light dark;font:15px/1.6 system-ui,sans-serif;--line:color-mix(in srgb,CanvasText 15%,Canvas);--muted:color-mix(in srgb,CanvasText 65%,Canvas);--surface:color-mix(in srgb,CanvasText 5%,Canvas)}*{box-sizing:border-box}body{margin:0;background:Canvas;color:CanvasText}header{height:56px;padding:12px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);gap:10px}header span,#details,#branch-note,#catalog-status{font-size:13px;color:var(--muted)}main{display:grid;grid-template-columns:minmax(240px,28%) minmax(0,1fr);height:calc(100vh - 56px)}aside{border-right:1px solid var(--line);padding:16px;display:flex;flex-direction:column;min-height:0;gap:12px}form{display:grid;gap:7px}label{font-size:13px;color:var(--muted)}.row{display:flex;gap:8px;align-items:center}.row input{min-width:0;flex:1}button,input,select{font:inherit;color:inherit;background:Canvas;border:1px solid var(--line);border-radius:8px;padding:6px 10px}select{max-width:100%}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover:not(:disabled),button[aria-current=true]{background:var(--surface)}nav{overflow:auto;flex:1}nav button{display:block;width:100%;text-align:left;border:0;margin:2px 0;overflow-wrap:anywhere}nav small{display:block;color:var(--muted);font-size:12px}#reader{overflow:auto;min-width:0;padding:24px clamp(16px,4vw,70px)}.chat-head{border-bottom:1px solid var(--line);padding-bottom:14px}h1{font-size:23px;margin:0 0 6px;overflow-wrap:anywhere}h2,h3,h4{line-height:1.35}article{margin:24px 0;overflow-wrap:anywhere}article.user{background:var(--surface);border-radius:14px;padding:14px 18px;margin-left:12%}article.assistant{padding:0 4px}article header{height:auto;justify-content:space-between;padding:0 0 6px;border:0;font-size:12px;color:var(--muted)}article p{margin:8px 0;white-space:pre-wrap}pre{overflow:auto;white-space:pre-wrap;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:12px}code{font:0.91em ui-monospace,monospace;background:var(--surface);border-radius:4px}pre code{background:none}table{border-collapse:collapse;display:block;max-width:100%;overflow:auto;margin:12px 0}td,th{border:1px solid var(--line);padding:7px 10px;text-align:left}blockquote{border-left:3px solid var(--line);padding-left:12px;margin:8px 0;color:var(--muted)}.notice{color:var(--muted);font-size:13px}#error{color:#c24c45;margin:12px 0;white-space:pre-wrap}.paging{flex-wrap:wrap}#position{font-size:13px;color:var(--muted)}[hidden]{display:none!important}.visual-preview{border:1px solid var(--line);border-radius:10px;padding:12px;margin:12px 0}.visual-preview summary{cursor:pointer;font-size:14px}.visual-body{display:grid;gap:12px;margin-top:12px}.visual-card,.visual-box,.visual-row,.visual-col,.visual-grid-item{min-width:0;display:flex;flex-direction:column;gap:8px}.visual-card{border:1px solid var(--line);border-radius:12px;padding:14px}.visual-row{flex-direction:row;align-items:center}.visual-grid{display:grid;gap:12px;min-width:0}.visual-title{font-weight:600}.visual-caption{font-size:12px;color:var(--muted)}.visual-badge{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:2px 8px;align-self:start}.visual-divider{border:0;border-top:1px solid var(--line);width:100%}.visual-spacer{flex:1}.visual-svg{max-width:100%;width:100%;height:auto;max-height:400px;display:block;overflow:hidden}.visual-icon{flex-shrink:0}';
 
 // Собственный ограниченный рендерер. Только textContent/createElement.
 // Нет HTML из архива, внешних ссылок, загрузки медиа или исполнения компонентов.
@@ -82,6 +82,113 @@ function viewerScript() {
       inline(p, line); target.append(p); i++;
     }
   }
+
+  // Данные предварительно разобраны в worker. Ни один тег или CSS-селектор
+  // из архива не используется как HTML. Здесь также фиксирован набор узлов.
+  function visual(parent, node, inSvg = false) {
+    if (typeof node === "string") {
+      if (inSvg) parent.append(document.createTextNode(node));
+      else inline(parent, node);
+      return;
+    }
+    const p = node.props;
+    const tag = node.tag;
+    const svg = inSvg || tag === "svg";
+    const tags = ["svg","g","rect","circle","ellipse","line","path","polyline","polygon","text"];
+    if (svg) {
+      if (!tags.includes(tag)) return;
+      const shape = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      const attrs = { viewBox:"viewBox", width:"width", height:"height", x:"x", y:"y", x1:"x1", x2:"x2",
+        y1:"y1", y2:"y2", cx:"cx", cy:"cy", r:"r", rx:"rx", ry:"ry", d:"d", points:"points",
+        fill:"fill", stroke:"stroke", strokeWidth:"stroke-width", strokeLinecap:"stroke-linecap",
+        strokeLinejoin:"stroke-linejoin", opacity:"opacity", fillOpacity:"fill-opacity",
+        strokeOpacity:"stroke-opacity", fontSize:"font-size", fontWeight:"font-weight", textAnchor:"text-anchor",
+        transform:"transform", pathLength:"pathLength", strokeDasharray:"stroke-dasharray",
+        strokeDashoffset:"stroke-dashoffset", preserveAspectRatio:"preserveAspectRatio" };
+      for (const [key, name] of Object.entries(attrs)) {
+        if (typeof p[key] !== "string" && typeof p[key] !== "number") continue;
+        const value = String(p[key]);
+        if (value.length > 8192 || /url\s*\(|[<>{};\\]/i.test(value)) continue;
+        shape.setAttribute(name, value);
+      }
+      if (tag === "svg") {
+        shape.classList.add("visual-svg");
+        if (!p.viewBox) shape.setAttribute("viewBox", "0 0 320 180");
+      }
+      if (tag === "text" && !p.fill) shape.setAttribute("fill", "currentColor");
+      for (const child of node.children) visual(shape, child, true);
+      parent.append(shape);
+      return;
+    }
+    const map = { card:"div", grid:"div", "grid-item":"div", box:"div", row:"div", col:"div",
+      text:"span", title:"div", caption:"div", label:"span", bold:"strong", italic:"em", badge:"span",
+      divider:"hr", spacer:"span", icon:"span" };
+    if (!Object.hasOwn(map, tag)) return;
+    const item = el(map[tag], undefined, "visual-" + tag);
+    const colors = {
+      secondary:"var(--muted)", tertiary:"var(--muted)", success:"#289458", warning:"#bc8129",
+      danger:"#c24c45", error:"#c24c45", primary:"CanvasText", "surface":"Canvas",
+      "surface-secondary":"var(--surface)", "surface-tertiary":"var(--line)",
+      "surface-primary":"Canvas", "transparent":"transparent",
+    };
+    const paint = value => typeof value === "string" &&
+      (/^#[0-9a-fA-F]{3,8}$/.test(value) ? value : Object.hasOwn(colors, value) ? colors[value] : "");
+    const number = (value, min, max) => {
+      if (typeof value !== "number" && (typeof value !== "string" || !/^-?\d+(?:\.\d+)?$/.test(value))) return null;
+      const n = Number(value);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null;
+    };
+    const length = (value, limit) => {
+      if (typeof value === "number") return Math.max(0, Math.min(value * 4, limit)) + "px";
+      if (typeof value !== "string") return "";
+      const match = /^(\d+(?:\.\d+)?)(px|rem|pt|%)?$/.exec(value);
+      if (!match) return "";
+      const n = Number(match[1]), unit = match[2] || "px";
+      return Math.min(n, unit === "%" ? 100 : unit === "rem" ? limit / 16 : limit) + unit;
+    };
+    if (paint(p.color)) item.style.color = paint(p.color);
+    if (paint(p.background)) item.style.backgroundColor = paint(p.background);
+    const gap = number(p.gap, 0, 8), padding = number(p.padding, 0, 8);
+    if (gap !== null) item.style.gap = (gap * 4) + "px";
+    if (padding !== null) item.style.padding = (padding * 4) + "px";
+    if (p.radius === "full") item.style.borderRadius = "999px";
+    else if (p.radius) item.style.borderRadius = "8px";
+    if (p.border) item.style.border = "1px solid var(--line)";
+    if (p.clip === true) item.style.overflow = "hidden";
+    if (["center","start","end","stretch","baseline"].includes(p.align)) item.style.alignItems = p.align;
+    if (["center","start","end","space-between","space-around"].includes(p.justify)) item.style.justifyContent = p.justify;
+    if (["left","center","right","start","end"].includes(p.textAlign)) item.style.textAlign = p.textAlign;
+    if (tag === "box" && ["row","column"].includes(p.direction)) item.style.flexDirection = p.direction;
+    if (p.flex === true || number(p.flex, 1, 8) !== null) item.style.flex = String(p.flex === true ? 1 : number(p.flex, 1, 8));
+    if (tag === "grid") {
+      const cols = Math.floor(number(p.columns, 1, 6) ?? 2);
+      item.style.gridTemplateColumns = "repeat(" + cols + ",minmax(0,1fr))";
+    }
+    if (tag === "grid-item" && number(p.span, 1, 6) !== null) item.style.gridColumn = "span " + Math.floor(number(p.span, 1, 6));
+    if (["box","row","col","card","spacer"].includes(tag)) {
+      if (length(p.width, 720)) item.style.width = length(p.width, 720);
+      if (length(p.height, 400)) item.style.height = length(p.height, 400);
+      if (length(p.size, 96)) { item.style.width = length(p.size, 96); item.style.height = length(p.size, 96); }
+    }
+    if (p.strong === true || ["bold","semibold"].includes(p.weight)) item.style.fontWeight = "600";
+    if (p.italic === true) item.style.fontStyle = "italic";
+    if (p.tabularNums === true) item.style.fontVariantNumeric = "tabular-nums";
+    if (tag === "title" || tag === "text") {
+      const sizes = { xs:"12px", sm:"13px", md:"16px", lg:"20px", xl:"24px", "2xl":"30px", "3xl":"36px" };
+      if (Object.hasOwn(sizes, p.size)) item.style.fontSize = sizes[p.size];
+    }
+    if (tag === "icon") {
+      const icons = { "check-circle-filled":"✓", "check-circle":"✓", check:"✓", "circle":"○",
+        "circle-dashed":"◌", "x-circle":"×", "alert-circle":"!", "alert-triangle":"!", info:"i",
+        clock:"◷", lock:"■", "arrow-right":"→", "chevron-right":"›" };
+      item.textContent = Object.hasOwn(icons, p.name) ? icons[p.name] : "◇";
+      item.setAttribute("aria-label", typeof p.name === "string" ? p.name : "Иконка");
+    }
+    if (tag === "badge" && typeof p.label === "string") item.textContent = p.label;
+    for (const child of node.children) visual(item, child);
+    parent.append(item);
+  }
+
   let catalogOffset = 0, selected = null, page = null, busy = false, catalogData = null;
   function controls() {
     $("catalog-prev").disabled = busy || !catalogData || catalogOffset === 0;
@@ -171,7 +278,18 @@ function viewerScript() {
       article.append(head);
       if (message.format === "markdown") markdown(article, message.text);
       else article.append(el("p", message.text));
-      if (message.structured) article.append(el("p", "Интерактивный ответ: текстовое представление.", "notice"));
+      if (message.structured) {
+        article.append(el("p", "Интерактивный ответ: текстовое представление.", "notice"));
+        if (message.visuals?.length) {
+          const preview = el("details", undefined, "visual-preview");
+          preview.append(el("summary", "Визуальные блоки (статический просмотр)"));
+          preview.append(el("p", "Дополнительное представление отдельных сохраненных блоков. Действия и вычисления не выполняются.", "notice"));
+          const body = el("div", undefined, "visual-body");
+          for (const block of message.visuals) visual(body, block);
+          preview.append(body);
+          article.append(preview);
+        }
+      }
       if (message.attachments) article.append(el("p", "Нетекстовые части: " + message.attachments + ". Данные ресурса в JSON.", "notice"));
       if (message.unsupported) article.append(el("p", "Тип содержимого пока не поддерживается.", "notice"));
       if (message.truncated) article.append(el("p", "Длинное сообщение сокращено при просмотре. Полный текст сохранен в JSON.", "notice"));
