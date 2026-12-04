@@ -173,6 +173,20 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
   }
 
   return {
+    currentInterval: () => interval,
+    restoreInterval: value => { if (![3000,6000,12000,24000,30000].includes(value)) m.fail("INVALID_CHECKPOINT"); interval=value; },
+    async refreshProjects(signal) {
+      allowedProjects.clear();
+      const seen=new Set();let next=null;
+      for(let page=0;page<1000;page++){
+        const data=await get(query("/gizmos/snorlax/sidebar",{cursor:next,limit:20,owned_only:false,conversations_per_gizmo:0}),signal);
+        if(!m.record(data)||!Array.isArray(data.items)||data.items.length>20)m.fail("INVALID_PAGE");
+        for(const project of listProjects(data.items).items)allowedProjects.add(project.id);
+        next=cursor(data.cursor);if(next===null)return;
+        if(seen.has(next))m.fail("PAGINATION_STALLED");seen.add(next);
+      }
+      m.fail("PAGE_LIMIT");
+    },
     slowDown: () => { interval = Math.min(30000, interval * 2); return interval; },
     currentIdentity: () => { check(); return identity; },
     watchIdentity: listener => client.registerInternalAuthenticatedPrincipalChangeHandler(listener),

@@ -15,7 +15,7 @@ const statusCodes = new Set([
   "PARTIAL_HISTORY", "PROJECT_MISMATCH", "INVALID_JSON", "TEMPORARY_OR_UNKNOWN",
   "STREAMING_OR_UNKNOWN", "STREAMING_ACTIVE", "STREAM_STATUS_UNKNOWN", "STREAM_STATUS_UNAVAILABLE",
   "INELIGIBLE_CHAT", "INELIGIBLE_TEMPORARY", "INELIGIBLE_CONTEXT", "INELIGIBLE_READ_ONLY", "INELIGIBLE_OWNER", "INELIGIBLE_PROJECT", "INELIGIBLE_HTTP_404", "INELIGIBLE_HTTP_423",
-  "DEFERRED_SERVER_ERROR", "FETCH_FAILED", "FETCH_TIMEOUT", "BODY_READ_FAILED", "INVALID_RESPONSE", "AUTH_UNAVAILABLE", "ARCHIVE_WORKER_FAILED", "EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EROFS",
+  "INVALID_CHECKPOINT", "CHECKPOINT_WRITE_FAILED", "DEFERRED_SERVER_ERROR", "FETCH_FAILED", "FETCH_TIMEOUT", "BODY_READ_FAILED", "INVALID_RESPONSE", "AUTH_UNAVAILABLE", "ARCHIVE_WORKER_FAILED", "EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EROFS",
 ]);
 function safeCode(error) {
   if (statusCodes.has(error?.code)) return error.code;
@@ -42,6 +42,49 @@ function blankStatus() {
 function phase(kind, projectId = null) {
   return { kind, projectId, position: kind === "ordinary" || kind === "archived" ? 0 : null,
     seen: new Set(), lastPage: null };
+}
+
+
+function validateCheckpoint(data) {
+  const fail=()=>m.fail("INVALID_CHECKPOINT");
+  if(!m.record(data) || !(data.retryAt===null || Number.isSafeInteger(data.retryAt)&&data.retryAt>=0) ||
+     ![3000,6000,12000,24000,30000].includes(data.interval))fail();
+  if(data.queue===null)return {queue:null,retryAt:data.retryAt,interval:data.interval};
+  if(!Array.isArray(data.queue)||data.queue.length>100000||!m.record(data.status)||
+      !Number.isSafeInteger(data.position)||data.position<0||data.position>data.queue.length)fail();
+  const ids=new Set();
+  const queue=data.queue.map(item=>{
+    if(!m.record(item)||typeof item.id!=="string"||! /^[A-Za-z0-9_-]{1,256}$/.test(item.id)||ids.has(item.id)||
+        !(item.projectId===null||typeof item.projectId==="string"&&/^g-p-[A-Za-z0-9_-]{1,252}$/.test(item.projectId))||
+        !(item.revision===null||typeof item.revision==="string"&&item.revision.length<=1024)||
+        typeof item.ambiguousProject!=="boolean")fail();
+    ids.add(item.id);
+    return {id:item.id,projectId:item.projectId,revision:item.revision,ambiguousProject:item.ambiguousProject};
+  });
+  const status=blankStatus();
+  for(const key of ["pages","listed","projects","fetched","saved","unchanged","revisionSkipped","alreadyPresent","skipped","derivedErrors","listGaps","excluded","processed","deferred"]){
+    const value=data.status[key];
+    if(!Number.isSafeInteger(value)||value<0||value>1000000000)fail();
+    status[key]=value;
+  }
+  if(status.pages>20000||status.listed!==queue.length||status.processed!==data.position||
+      status.saved+status.unchanged+status.revisionSkipped+status.alreadyPresent+status.skipped!==status.processed||
+      status.deferred>status.skipped||typeof data.status.missingOnly!=="boolean"||
+      !m.record(data.status.skipReasons))fail();
+  status.missingOnly=data.status.missingOnly;
+  let sum=0;
+  for(const [code,count] of Object.entries(data.status.skipReasons)){
+    if(!(statusCodes.has(code)||code==="SYNC_ERROR")||!Number.isSafeInteger(count)||count<=0)fail();
+    sum+=count;status.skipReasons[code]=count;
+  }
+  if(sum!==status.skipped)fail();
+  const err=data.status.lastError;
+  if(err!==null && !(statusCodes.has(err)||err==="SYNC_ERROR"||/^HTTP_[45]\d\d$/.test(err)))fail();
+  status.lastError=err;
+  if(data.status.errorStage!==null&&!["LIST","DETAIL","STREAM_STATUS","RECOVER","COMMIT"].includes(data.status.errorStage))fail();
+  status.errorStage=data.status.errorStage;
+  status.state="paused";status.retryAt=data.retryAt;status.requestIntervalMs=data.interval;
+  return {queue,position:data.position,status,retryAt:data.retryAt,interval:data.interval};
 }
 
 class SyncEngine {
@@ -327,7 +370,36 @@ class SyncEngine {
     this.status.state = "fetching";
   }
 
-  deferCurrent() {
+  async checkpoint(plan = this.plan, finished = false, signal) {
+    if(typeof this.store.saveCheckpoint !== "function" || !plan)return;
+    this.assertCurrent(plan, signal);
+    const data={queue:!finished&&plan.queue?plan.queue:null,position:plan.queueIndex,
+      status:{...this.status,skipReasons:{...this.status.skipReasons}},retryAt:this.retryAt,
+      interval:this.status.requestIntervalMs};
+    try {
+      await this.store.saveCheckpoint(plan.identity,data,()=>this.assertCurrent(plan,signal));
+      this.assertCurrent(plan,signal);
+    } catch(error) {
+      this.assertCurrent(plan,signal);
+      m.fail("CHECKPOINT_WRITE_FAILED");
+    }
+  }
+
+  restore(data, identity) {
+    const saved=validateCheckpoint(data);
+    this.retryAt=saved.retryAt;
+    this.adapter.restoreInterval?.(saved.interval);
+    if(!saved.queue)m.fail("NO_RESUMABLE_SCAN");
+    const plan=this.newPlan(identity,saved.status.missingOnly);
+    plan.phase=null;plan.queue=saved.queue;plan.queueIndex=saved.position;
+    plan.refreshProjects=true;
+    plan.recoverOnResume=true;
+    this.plan=plan;this.statusKey=plan.key;this.status=saved.status;
+    this.watch(plan);
+    return this.getStatus();
+  }
+
+  async deferCurrent() {
     const plan = this.plan;
     if (this.running || !plan?.queue || plan.queueIndex >= plan.queue.length ||
         this.status.state !== "paused" || !/^HTTP_5\d\d$/.test(this.status.lastError ?? "") ||
@@ -339,6 +411,7 @@ class SyncEngine {
     this.status.processed++;
     this.status.lastError = null;
     this.status.errorStage = null;
+    await this.checkpoint(plan);
   }
 
   async run({ resume = false, missingOnly = false, signal: external } = {}) {
@@ -366,31 +439,48 @@ class SyncEngine {
         this.status = blankStatus();
         this.statusKey = key;
         this.status.missingOnly = plan.missingOnly;
+        this.status.requestIntervalMs = this.adapter.currentInterval?.() ?? 3000;
         this.status.lastSuccessfulAt = this.lastSuccessfulAt.get(key) ?? null;
         this.watch(plan);
         this.assertCurrent(plan, signal);
         await this.store.recover(plan.identity);
+        await this.checkpoint(plan,false,signal);
       }
       this.assertCurrent(plan, signal);
       this.status.lastError = null;
       this.status.errorStage = null;
       this.status.retryAt = null;
-      this.status.state = plan.phase ? "listing" : "fetching";
+      this.status.state = plan.phase || plan.refreshProjects ? "listing" : "fetching";
+      if(plan.recoverOnResume){
+        this.status.state="recovering";
+        await this.store.recover(plan.identity);
+        this.assertCurrent(plan,signal);
+        plan.recoverOnResume=false;
+        this.status.state="listing";
+      }
+      if(plan.refreshProjects){
+        if(typeof this.adapter.refreshProjects!=="function")m.fail("INVALID_ADAPTER");
+        await this.request(plan,signal,sig=>this.adapter.refreshProjects(sig));
+        plan.refreshProjects=false;
+      }
       for (let pages = 0; plan.phase && !this.pauseRequested && pages < this.pageBudget; pages++) await this.listPage(plan, signal);
       if (plan.phase) {
         this.status.state = "paused";
         return this.getStatus();
       }
       this.status.state = "fetching";
+      await this.checkpoint(plan,false,signal);
       for (let count = 0; plan.queueIndex < plan.queue.length && !this.pauseRequested && count < this.fetchBudget; count++) {
         await this.fetchOne(plan, plan.queue[plan.queueIndex], signal);
         plan.queueIndex++;
         this.status.processed++;
+        await this.checkpoint(plan,false,signal);
       }
       if (plan.queueIndex < plan.queue.length) {
         this.status.state = "paused";
         return this.getStatus();
       }
+      await this.checkpoint(plan,true,signal);
       this.status.scanFinished = true;
       this.status.state = "idle";
       if (!plan.missingOnly && !this.status.skipped && !this.status.derivedErrors && !this.status.listGaps) {
@@ -429,6 +519,11 @@ class SyncEngine {
         this.status = { ...this.status, state: "failed", lastError: [401, 403].includes(status) ? "AUTH_REQUIRED" : code, errorStage };
         this.plan = null;
       }
+      if(this.plan===plan && plan && this.status.state==="paused"){
+        try{await this.checkpoint(plan,false,signal);}catch{
+          this.status={...this.status,state:signal.aborted||plan.invalidated?"cancelled":"failed",lastError:signal.aborted||plan.invalidated?"ACCOUNT_CHANGED":"CHECKPOINT_WRITE_FAILED"};this.plan=null;
+        }
+      }
       return this.getStatus();
     } finally {
       this.running = false;
@@ -442,4 +537,4 @@ class SyncEngine {
   }
 }
 
-module.exports = { SyncEngine };
+module.exports = { SyncEngine, validateCheckpoint };

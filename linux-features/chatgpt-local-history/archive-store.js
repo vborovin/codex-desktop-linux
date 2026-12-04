@@ -145,6 +145,25 @@ class ArchiveStore {
     return { key, account };
   }
 
+  loadCheckpoint(identity) {
+    const context = this.readAccount(identity);
+    if (!context) return null;
+    const bytes = readFile(path.join(context.account, "sync-checkpoint.json"));
+    if (!bytes) return null;
+    const envelope = parse(bytes);
+    if (!m.record(envelope) || envelope.version !== 1 || envelope.identityKey !== context.key ||
+        !m.record(envelope.data) || envelope.digest !== m.hash(JSON.stringify(envelope.data))) m.fail("INVALID_CHECKPOINT");
+    return envelope.data;
+  }
+
+  saveCheckpoint(identity, data, assertCurrent = () => {}) {
+    assertCurrent();
+    return this.withLock(identity, context => {
+      const envelope = {version: 1, identityKey: context.key, data, digest: m.hash(JSON.stringify(data))};
+      atomicWrite(path.join(context.account, "sync-checkpoint.json"), json(envelope), assertCurrent);
+    });
+  }
+
   viewerIndex(identity) {
     const context = this.readAccount(identity);
     if (!context) return { conversations: {}, projects: {} };

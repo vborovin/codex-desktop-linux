@@ -36,7 +36,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
     h(Section.Content, null, h("p", null, "Интерфейс локальной истории недоступен. Требуется актуальная сборка клиента.")));
   const labels = {
     idle: "Ожидает запуска", listing: "Перечисление чатов и проектов",
-    fetching: "Загрузка истории", committing: "Сохранение на диск",
+    fetching: "Загрузка истории", committing: "Сохранение на диск", recovering: "Проверка локального архива",
     paused: "Приостановлено", cancelled: "Отменено", failed: "Ошибка", disabled: "Отключено",
   };
   const working = pending || status?.running || status?.starting;
@@ -96,6 +96,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
         h("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } },
           action("openViewer", "Открыть локальную историю", pending || !bridge.openViewer),
           action("syncStart", "Начать синхронизацию", !status || working || paused || cooldown || status.anotherWindow),
+          action("syncRestore", "Восстановить очередь", !status || working || paused || status.anotherWindow || !bridge.syncRestore),
           action("syncMissing", "Дозагрузить отсутствующие", !status || working || paused || cooldown || status.anotherWindow || !bridge.syncMissing),
           action("syncPause", "Пауза", !status?.ownsSession || !status?.running || status?.pauseRequested || pending),
           action("syncResume", "Следующая порция", !canResume || cooldown),
@@ -103,7 +104,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
           action("syncDefer", "Отложить проблемный чат", !canResume || cooldown || !/^HTTP_5\d\d$/.test(status?.lastError ?? "") || !["DETAIL","STREAM_STATUS"].includes(status?.errorStage) || !bridge.syncDefer),
           action("syncCancel", "Отменить", !status?.ownsSession || !(status.running || paused) || pending)),
         h("p", { className: "text-xs text-secondary" },
-          "Интервал запросов: " + ((status?.requestIntervalMs ?? 3000)/1000) + " сек. При сбоях интервал увеличивается. В непрерывном режиме до двух автоматических повторов на позиции, не более 12 за запуск продолжения. Отложенные беседы можно дозагрузить позже. После перезапуска начинается новая сверка.")
+          "Интервал запросов: " + ((status?.requestIntervalMs ?? 3000)/1000) + " сек. При сбоях интервал увеличивается. В непрерывном режиме до двух автоматических повторов на позиции, не более 12 за запуск продолжения. Отложенные беседы можно дозагрузить позже. После перезапуска используй восстановление очереди. Отмена останавливает проход, сохраняя последний checkpoint. Новый проход заменяет его.")
       )
     ))
   );

@@ -130,7 +130,7 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
   async function handle(event, operation, value) {
     try {
       const client = verifySender(event);
-      if (["syncStatus", "syncStart", "syncMissing", "syncPause", "syncResume", "syncResumeAll", "syncDefer", "syncCancel"].includes(operation)) return await bulk.handle(event, client, operation);
+      if (["syncStatus", "syncStart", "syncMissing", "syncRestore", "syncPause", "syncResume", "syncResumeAll", "syncDefer", "syncCancel"].includes(operation)) return await bulk.handle(event, client, operation);
       if (operation === "openViewer") return await viewer.open(event, client);
       if (operation === "begin") return await begin(event, value);
       if (operation === "commit") return commit(event, value);
@@ -146,7 +146,7 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
         "ACCOUNT_CHANGED", "EXPIRED_SELECTION", "ARCHIVE_BUSY", "UNTRUSTED_WINDOW", "AUTH_UNAVAILABLE",
         "AUTH_LOCAL_ACCESSOR_UNAVAILABLE", "AUTH_LOCAL_CONNECTION_UNAVAILABLE", "NO_RESUMABLE_SCAN",
         "RATE_LIMITED", "ARCHIVE_WORKER_FAILED", "INVALID_OPERATION", "SYNC_ERROR", "VIEWER_BUSY",
-        "INVALID_SELECTION", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "PAYLOAD_LIMIT", "PARTIAL_HISTORY",
+        "INVALID_CHECKPOINT", "CHECKPOINT_WRITE_FAILED", "INVALID_ARCHIVE_JSON", "INVALID_SELECTION", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "PAYLOAD_LIMIT", "PARTIAL_HISTORY",
         "STREAMING_OR_UNKNOWN", "TEMPORARY_OR_UNKNOWN", "UNSAFE_DIRECTORY", "UNSAFE_FILE", "ARCHIVE_INTEGRITY",
         "ENOSPC", "EACCES", "EDQUOT", "INVALID_TREE", "INVALID_NODE", "INVALID_MESSAGE",
         "BROKEN_PARENT", "BROKEN_CHILD", "DUPLICATE_CHILD", "TREE_CYCLE", "DISCONNECTED_TREE",

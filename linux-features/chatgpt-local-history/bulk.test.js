@@ -85,9 +85,10 @@ function fixture(t, options = {}) {
   const context = { getLocalAppServerClient: () => client, fetchWrapper: { fetchAuthenticatedResponse: fetchResponse } };
   const electron = { BrowserWindow: { fromWebContents: () => ({ isFocused: () => true }) },
     dialog: { showMessageBox: async () => { dialogs++; return { response: approved ? 0 : 1 }; } } };
-  const store = createHistoryService({ electron, trusted: () => true, contextFor: () => context,
+  const createService = () => createHistoryService({ electron, trusted: () => true, contextFor: () => context,
     workerSource: workerSource(), clock: () => time, sleep: async ms => { time += ms; },
     makeStore: args => { workers++; return createArchiveWorkerStore({ ...args, root }); } });
+  let store = createService();
   const call = (operation, ev = event, value) => store.handle(ev, operation, value);
   const account = path.join(root, "v1", "accounts", identityKey(identity));
   async function until(predicate, ev = event) {
@@ -104,6 +105,7 @@ function fixture(t, options = {}) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   return { root, account, event, other, calls, client, call, until, fileStore, dialogs: () => dialogs, workers: () => workers,
+    restart: () => { store = createService(); },
     approve: value => { approved = value; }, advance: ms => { time += ms; },
     switchTo: next => { owner = next; generation++; for (const fn of [...principals]) fn({ current: next }); } };
 }
@@ -377,4 +379,75 @@ test("Retry-After при HTTP 503 соблюдается при автомати
   const calls=f.calls.filter(c=>c.route==="/conversation/chat-10");
   assert.equal(calls.length,2);
   assert.ok(calls[1].time-calls[0].time>=120000);
+});
+
+
+test("восстановление завершенной очереди после отмены и закрытия worker",async t=>{
+  const f=fixture(t);
+  await f.call("syncStart");
+  const first=await f.until(v=>!v.running&&v.state==="paused");
+  assert.equal(first.processed,10);
+  const saved=f.fileStore.loadCheckpoint(identity);
+  assert.equal(saved.position,10);
+  assert.equal(saved.queue.length,14);
+  assert.equal(fs.statSync(path.join(f.account,"sync-checkpoint.json")).mode&0o777,0o600);
+  await f.call("syncCancel");
+  await f.until(v=>!v.running);
+  f.restart();
+  const count=f.calls.length;
+  assert.equal((await f.call("syncRestore")).ok,true);
+  const restored=(await f.call("syncStatus")).status;
+  assert.equal(restored.processed,10);
+  assert.equal(restored.saved,10);
+  assert.equal(restored.state,"paused");
+  assert.equal(f.calls.length,count);
+  await f.call("syncResumeAll");
+  const result=await f.until(v=>!v.running&&v.scanFinished);
+  assert.equal(result.saved,14);
+  assert.equal(result.processed,14);
+  assert.equal(f.fileStore.loadCheckpoint(identity).queue,null);
+  assert.ok(f.calls.slice(count).every(c=>!c.route.startsWith("/conversations?")&&!c.route.startsWith("/gizmos/"+projectId+"/conversations")&&c.route!=="/conversation/chat-0"));
+  assert.ok(f.calls.slice(count).some(c=>c.route.startsWith("/gizmos/snorlax/sidebar?")));
+});
+
+test("checkpoint сохраняет ограничение и интервал, возобновление не делает запросов до срока",async t=>{
+  let limited=false;
+  const f=fixture(t,{fetch:async route=>{
+    if(route==="/conversation/chat-3"&&!limited){limited=true;return response({},429,{"Retry-After":"120"});}
+  }});
+  await f.call("syncStart");
+  const first=await f.until(v=>!v.running&&v.state==="paused");
+  assert.equal(first.processed,3);
+  assert.equal(first.lastError,"RATE_LIMITED");
+  const saved=f.fileStore.loadCheckpoint(identity);
+  assert.equal(saved.interval,6000);
+  assert.equal(saved.retryAt,first.retryAt);
+  await f.call("syncCancel");
+  await f.until(v=>!v.running);
+  f.restart();
+  assert.equal((await f.call("syncRestore")).ok,true);
+  const count=f.calls.length;
+  assert.equal((await f.call("syncResumeAll")).code,"RATE_LIMITED");
+  assert.equal(f.calls.length,count);
+  f.advance(120000);
+  await f.call("syncResumeAll");
+  const result=await f.until(v=>!v.running&&v.scanFinished);
+  assert.equal(result.saved,14);
+  assert.equal(result.requestIntervalMs,6000);
+});
+
+test("поврежденный checkpoint и другая учетная запись не принимаются",async t=>{
+  const f=fixture(t);
+  await f.call("syncStart");
+  await f.until(v=>!v.running&&v.state==="paused");
+  await f.call("syncCancel");
+  await f.until(v=>!v.running);
+  assert.equal(f.fileStore.loadCheckpoint({...identity,userId:"other"}),null);
+  const file=path.join(f.account,"sync-checkpoint.json");
+  const data=JSON.parse(fs.readFileSync(file,"utf8"));
+  data.data.position=0;
+  fs.writeFileSync(file,JSON.stringify(data));
+  const count=f.calls.length;
+  assert.equal((await f.call("syncRestore")).code,"INVALID_CHECKPOINT");
+  assert.equal(f.calls.length,count);
 });

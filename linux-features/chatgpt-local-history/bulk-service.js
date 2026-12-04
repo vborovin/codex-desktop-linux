@@ -2,7 +2,7 @@
 
 const m = require("./archive-model.js");
 const { setTimeout: delay } = require("node:timers/promises");
-const { SyncEngine } = require("./sync-engine.js");
+const { SyncEngine, validateCheckpoint } = require("./sync-engine.js");
 const { createCloudAdapter } = require("./cloud-adapter.js");
 const { createArchiveWorkerStore } = require("./archive-worker.js");
 
@@ -35,7 +35,7 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
   function status(event, client) {
     if (authorized(event, client, session)) {
       const current = session.revoked ? { ...session.engine.status, skipReasons: { ...session.engine.status.skipReasons } } : session.engine.getStatus();
-      return { ...current, running: Boolean(session.run || session.closing),
+      return { ...current, running: Boolean(session.run || session.closing || session.checkpointing),
         pauseRequested: session.pauseRequested && Boolean(session.run), starting, ownsSession: true };
     }
     return { state: "idle", running: false, starting, ownsSession: false,
@@ -64,12 +64,12 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
     entry.store.revoke?.();
     entry.engine.cancel();
     if (accountChanged) entry.engine.status.lastError = "ACCOUNT_CHANGED";
-    if (!entry.run) void finalize(entry).catch(() => {});
+    if (!entry.run && !entry.checkpointing) void finalize(entry).catch(() => {});
   }
 
   function launch(entry, resume, continuous = false) {
     assertSession(entry);
-    if (entry.run || entry.closing || entry.finished) m.fail("ARCHIVE_BUSY");
+    if (entry.run || entry.closing || entry.finished || entry.checkpointing) m.fail("ARCHIVE_BUSY");
     // Run starts synchronously, but IPC returns immediately. Progress is
     // exposed only through the dedicated status command.
     entry.pauseRequested = false;
@@ -90,6 +90,8 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
           cooldown = Math.max(cooldown, wait);
           entry.engine.retryAt = wait;
           entry.engine.status.retryAt = wait;
+          await entry.engine.checkpoint();
+          if (entry.revoked || entry.pauseRequested) break;
           const controller = new AbortController();
           entry.waitController = controller;
           try { await sleep(Math.max(0,wait-clock()),controller.signal); }
@@ -104,9 +106,9 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
         cooldown = Math.max(cooldown, result.retryAt ?? 0);
       }
     }
-    entry.run = runBatches().catch(() => {
-      entry.engine.status.state = "failed";
-      entry.engine.status.lastError = "SYNC_ERROR";
+    entry.run = runBatches().catch(error => {
+      entry.engine.status.state = entry.revoked ? "cancelled" : "failed";
+      entry.engine.status.lastError = entry.accountChanged ? "ACCOUNT_CHANGED" : error?.code === "CHECKPOINT_WRITE_FAILED" ? "CHECKPOINT_WRITE_FAILED" : "SYNC_ERROR";
       entry.revoked = true;
       entry.store.revoke?.();
     }).finally(async () => {
@@ -118,9 +120,9 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
     void entry.run.catch(() => {});
   }
 
-  async function start(event, client, missingOnly = false) {
+  async function start(event, client, missingOnly = false, restore = false) {
     if (busy() || manualBusy()) m.fail("ARCHIVE_BUSY");
-    if (cooldown > clock()) m.fail("RATE_LIMITED");
+    if (!restore && cooldown > clock()) m.fail("RATE_LIMITED");
     if (typeof workerSource !== "string" && makeStore === createArchiveWorkerStore) m.fail("ARCHIVE_WORKER_FAILED");
     const context = contextFor(event.sender);
     const fetch = context?.fetchWrapper?.fetchAuthenticatedResponse;
@@ -140,8 +142,9 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
       const answer = await electron.dialog.showMessageBox(parent, {
         type: "question", buttons: ["Начать", "Отмена"], defaultId: 1, cancelId: 1, noLink: true,
         title: "Локальная история ChatGPT",
-        message: missingOnly ? "Дозагрузить отсутствующие беседы текущего аккаунта?" : "Начать синхронизацию истории текущего аккаунта?",
-        detail: "Будут прочитаны обычные и архивированные чаты, проекты и полные беседы. " +
+        message: restore ? "Восстановить сохраненную очередь текущего аккаунта?" : missingOnly ? "Дозагрузить отсутствующие беседы текущего аккаунта?" : "Начать синхронизацию истории текущего аккаунта?",
+        detail: (restore ? "Будет восстановлена локальная очередь. Сетевые запросы начнутся только после явного продолжения. " : "Новый проход заменит старую очередь этого аккаунта, но не удалит сохраненные беседы. ") +
+          "Будут прочитаны обычные и архивированные чаты, проекты и полные беседы. " +
           "Копии хранятся на этом компьютере без шифрования. Облачные данные не изменятся. " +
           (missingOnly ? "Уже сохраненные и проверенные локальные снимки в том же проекте не скачиваются повторно. Их актуальность не проверяется. " : "") +
           "Первый проход выполняется порциями до 25 страниц и 10 бесед. При выборе продолжения до конца временные сбои повторяются ограниченно с паузой.",
@@ -166,11 +169,33 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
         if (state !== "connected") revoke(entry, true);
       });
       if (typeof entry.stopPrincipal !== "function" || typeof entry.stopConnection !== "function") m.fail("AUTH_UNAVAILABLE");
-      launch(entry, false);
+      // Чтение только после подтверждения владельца и через его worker.
+      entry.checkpointing = true;
+      let saved;
+      try { saved = await entry.store.loadCheckpoint(identity); }
+      finally { entry.checkpointing = false; }
+      assertSession(entry);
+      if (saved) {
+        const checked = validateCheckpoint(saved);
+        cooldown = Math.max(cooldown, checked.retryAt ?? 0);
+        adapter.restoreInterval?.(checked.interval);
+      }
+      if (restore) {
+        if (!saved) m.fail("NO_RESUMABLE_SCAN");
+        entry.engine.restore(saved, identity);
+        entry.missingOnly = entry.engine.status.missingOnly;
+        entry.engine.status.retryAt = entry.engine.retryAt = Math.max(cooldown, entry.engine.retryAt ?? 0) || null;
+      } else {
+        if (cooldown > clock()) m.fail("RATE_LIMITED");
+        launch(entry, false);
+      }
       return { ok: true, status: status(event, client) };
     } catch (error) {
       if (entry) {
-        if (entry.engine && entry.store && entry.onDestroyed) revoke(entry, true);
+        if (entry.engine && entry.store && entry.onDestroyed) {
+          revoke(entry, true);
+          if (!entry.run && !entry.checkpointing) await finalize(entry);
+        }
         else if (entry.store) await entry.store.close?.();
         if (!entry.run) session = null;
       }
@@ -180,9 +205,10 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
 
   async function handle(event, client, operation) {
     if (operation === "syncStatus") return { ok: true, status: status(event, client) };
-    if (operation === "syncStart" || operation === "syncMissing") return start(event, client, operation === "syncMissing");
+    if (["syncStart","syncMissing","syncRestore"].includes(operation)) return start(event, client, operation === "syncMissing", operation === "syncRestore");
     const entry = session;
     if (!authorized(event, client, entry) || entry.finished) m.fail("NO_RESUMABLE_SCAN");
+    if (entry.checkpointing) m.fail("ARCHIVE_BUSY");
     if (operation === "syncCancel") {
       cooldown = Math.max(cooldown, entry.engine.status.retryAt ?? 0);
       revoke(entry);
@@ -194,7 +220,10 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
         entry.engine.requestPause();
       } else if (operation === "syncDefer") {
         if (entry.run || cooldown > clock()) m.fail("ARCHIVE_BUSY");
-        entry.engine.deferCurrent();
+        entry.checkpointing = true;
+        try { await entry.engine.deferCurrent(); }
+        catch (error) { revoke(entry); throw error; }
+        finally { entry.checkpointing = false; if (entry.revoked) await finalize(entry); }
       } else if (operation === "syncResume" || operation === "syncResumeAll") {
         if (entry.engine.status.state !== "paused" || entry.run) m.fail("NO_RESUMABLE_SCAN");
         if (cooldown > clock()) m.fail("RATE_LIMITED");

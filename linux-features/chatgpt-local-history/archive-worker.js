@@ -21,6 +21,8 @@ function archiveWorkerMain({ parentPort, workerData, ArchiveStore, viewer }) {
         else if (method === "viewerPage") result = viewer.conversationPage(store.viewerSnapshot(identity, value.key), value);
         else throw Object.assign(new Error("INVALID_OPERATION"), { code: "INVALID_OPERATION" });
       } else if (method === "recover") result = store.recover(identity, current);
+      else if (method === "loadCheckpoint") result = store.loadCheckpoint(identity);
+      else if (method === "saveCheckpoint") result = store.saveCheckpoint(identity, value, current);
       else if (method === "getRevision") result = store.getRevision(identity, value);
       else if (method === "saveProject") result = store.saveProject(identity, value, current);
       else if (method === "saveConversation") result = store.saveConversation(identity, value, current);
@@ -80,6 +82,8 @@ function createArchiveWorkerStore({ identity, source, root, readOnly = false, as
   }
   return {
     recover: owner => invoke(owner, "recover"),
+    loadCheckpoint: owner => invoke(owner, "loadCheckpoint"),
+    saveCheckpoint: (owner, value, check) => invoke(owner, "saveCheckpoint", value, check),
     getRevision: (owner, id) => invoke(owner, "getRevision", id),
     saveProject: (owner, value, check) => invoke(owner, "saveProject", value, check),
     saveConversation: (owner, value, check) => invoke(owner, "saveConversation", value, check),
