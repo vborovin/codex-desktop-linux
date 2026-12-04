@@ -45,7 +45,8 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
   const cooldown = status?.retryAt > now;
   const stats = [
     ["Страниц", status?.pages], ["Проектов", status?.projects], ["Найдено чатов", status?.listed],
-    ["Проверено", status?.processed], ["Записано", status?.saved], ["Без изменений", status?.unchanged],
+    ["Обработано", status?.processed], ["Записано", status?.saved],
+    ["Уже сохранено (без сверки)", status?.alreadyPresent], ["Совпала ревизия", status?.revisionSkipped], ["Без изменений", status?.unchanged],
     ["Пропущено при записи", status?.skipped], ["Исключено в списках", status?.excluded],
     ["Ошибки индекса", status?.derivedErrors], ["Пропуски списков", status?.listGaps],
   ];
@@ -65,7 +66,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
   const message = status?.anotherWindow ? "Синхронизацией управляет другое окно." :
     status?.starting ? "Ожидается подтверждение" :
     status?.pauseRequested ? "Пауза после текущей операции" :
-    status?.scanFinished ? "Проход завершен. Исчерпывающая полнота не подтверждена." :
+    status?.scanFinished ? (status.missingOnly ? "Дозагрузка завершена. Актуальность ранее сохраненных снимков не проверялась." : "Проход завершен. Исчерпывающая полнота не подтверждена.") :
     labels[status?.state] ?? "Проверка состояния";
   return h(Section, null,
     h(Section.Header, { title: "Локальная история ChatGPT" }),
@@ -86,13 +87,15 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
         status?.skipReasons && Object.keys(status.skipReasons).length > 0 &&
           h("p", { className: "text-xs text-secondary" },
             Object.entries(status.skipReasons).map(([code, count]) => code + ": " + count).join(", ")),
-        status?.lastError && h("p", { role: "status", className: "text-sm" }, "Состояние: " + status.lastError),
+        status?.lastError && h("p", { role: "status", className: "text-sm" }, "Состояние: " + status.lastError + (status.errorStage ? " (" + status.errorStage + ")" : "") +
+            (canResume ? ". Можно продолжить с текущей позиции." : "")),
         error && h("p", { role: "alert", className: "text-sm" }, "Операция: " + error),
         cooldown && h("p", { className: "text-sm text-secondary" },
           "Ограничение сервиса. Продолжение через " + Math.ceil((status.retryAt - now) / 1000) + " сек."),
         h("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } },
           action("openViewer", "Открыть локальную историю", pending || !bridge.openViewer),
           action("syncStart", "Начать синхронизацию", !status || working || paused || cooldown || status.anotherWindow),
+          action("syncMissing", "Дозагрузить отсутствующие", !status || working || paused || cooldown || status.anotherWindow || !bridge.syncMissing),
           action("syncPause", "Пауза", !status?.ownsSession || !status?.running || status?.pauseRequested || pending),
           action("syncResume", "Следующая порция", !canResume || cooldown),
           action("syncResumeAll", "Продолжить до конца", !canResume || cooldown),

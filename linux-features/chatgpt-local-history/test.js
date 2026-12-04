@@ -76,7 +76,7 @@ function engine(t, overrides = {}, options = {}) {
 
 async function finish(sync) {
   let status = await sync.run();
-  for (let i = 0; status.state === "paused" && status.retryAt === null && i < 100; i++) status = await sync.run({ resume: true });
+  for (let i = 0; status.state === "paused" && !status.lastError && status.retryAt === null && i < 100; i++) status = await sync.run({ resume: true });
   return status;
 }
 
@@ -352,7 +352,8 @@ test("временная ошибка повторяется ограничен�
   assert.equal(attempts, 3);
   const b = engine(t, { getConversation: async () => { throw http(503, { upstreamRetried: true }); } });
   const s = await finish(b.sync);
-  assert.equal(s.state, "failed");
+  assert.equal(s.state, "paused");
+  assert.equal(s.lastError, "HTTP_503");
   assert.equal(b.calls.filter(c => c.name === "getConversation").length, 1);
   assert.doesNotMatch(JSON.stringify(s), /Конфиденциальная/);
 });
@@ -550,4 +551,44 @@ test("CLI перестроения принимает только ключ и �
   assert.equal(main(["--account", "a".repeat(64)], { store, print, report: print }), 1);
   assert.equal(called, 1);
   assert.doesNotMatch(messages.join("\n"), /Секретные данные/);
+});
+
+
+test("ошибка HTTP сохраняет позицию после успешной записи и возобновляется явно", async t => {
+  let failed = false;
+  const e = engine(t, {
+    listConversations: async (_, {archived}) => ({items: archived ? [] : [{id:"chat-1"},{id:"chat-2"},{id:"chat-3"}],nextOffset:null}),
+    getConversation: async id => {
+      if(id==="chat-2"&&!failed){failed=true;throw http(500,{upstreamRetried:true,stage:"DETAIL"});}
+      return detail(id);
+    }
+  });
+  const first=await finish(e.sync);
+  assert.equal(first.state,"paused");
+  assert.equal(first.lastError,"HTTP_500");
+  assert.equal(first.errorStage,"DETAIL");
+  assert.equal(first.processed,1);
+  assert.equal(first.saved,1);
+  const resumed=await e.sync.run({resume:true});
+  assert.equal(resumed.scanFinished,true);
+  assert.equal(resumed.saved,3);
+  assert.equal(resumed.processed,3);
+  assert.deepEqual(e.calls.filter(c=>c.name==="getConversation").map(c=>c.args[0]),["chat-1","chat-2","chat-2","chat-3"]);
+});
+
+test("дозагрузка без сверки не скачивает существующий снимок, но проверяет привязку проекта", async t => {
+  const e=engine(t,{
+    listConversations:async(_, {archived})=>({items:archived?[]:[{id:"chat-1"},{id:"chat-2",projectId:"g-p-new"},{id:"chat-3"}],nextOffset:null}),
+    getConversation:async(id,context)=>detail(id,{projectId:context.projectId}),
+  });
+  e.store.saveConversation(identity,detail("chat-1"));
+  e.store.saveConversation(identity,detail("chat-2",{projectId:"g-p-old"}));
+  const result=await e.sync.run({missingOnly:true});
+  assert.equal(result.scanFinished,true);
+  assert.equal(result.alreadyPresent,1);
+  assert.equal(result.saved,2);
+  assert.equal(result.unchanged,0);
+  assert.equal(result.lastSuccessfulAt,null);
+  assert.deepEqual(e.calls.filter(c=>c.name==="getConversation").map(c=>c.args[0]),["chat-2","chat-3"]);
+  assert.equal(e.store.getRevision(identity,"chat-2").projectId,"g-p-new");
 });

@@ -13,10 +13,14 @@ const statusCodes = new Set([
   "INVALID_TREE", "INVALID_NODE", "INVALID_MESSAGE", "BROKEN_PARENT", "BROKEN_CHILD",
   "DUPLICATE_CHILD", "TREE_CYCLE", "DISCONNECTED_TREE", "CONVERSATION_MISMATCH",
   "PARTIAL_HISTORY", "PROJECT_MISMATCH", "INVALID_JSON", "TEMPORARY_OR_UNKNOWN",
-  "STREAMING_OR_UNKNOWN", "INELIGIBLE_CHAT", "INVALID_RESPONSE", "AUTH_UNAVAILABLE", "ARCHIVE_WORKER_FAILED", "EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EROFS",
+  "STREAMING_OR_UNKNOWN", "STREAMING_ACTIVE", "STREAM_STATUS_UNKNOWN", "STREAM_STATUS_UNAVAILABLE",
+  "INELIGIBLE_CHAT", "INELIGIBLE_TEMPORARY", "INELIGIBLE_CONTEXT", "INELIGIBLE_READ_ONLY", "INELIGIBLE_OWNER", "INELIGIBLE_PROJECT", "INELIGIBLE_HTTP_404", "INELIGIBLE_HTTP_423",
+  "FETCH_FAILED", "FETCH_TIMEOUT", "BODY_READ_FAILED", "INVALID_RESPONSE", "AUTH_UNAVAILABLE", "ARCHIVE_WORKER_FAILED", "EACCES", "EPERM", "ENOSPC", "EDQUOT", "EIO", "EROFS",
 ]);
 function safeCode(error) {
-  return statusCodes.has(error?.code) ? error.code : "SYNC_ERROR";
+  if (statusCodes.has(error?.code)) return error.code;
+  const status = httpStatus(error);
+  return status >= 400 && status <= 599 ? "HTTP_" + status : "SYNC_ERROR";
 }
 
 function httpStatus(error) {
@@ -30,9 +34,9 @@ function positive(value, name) {
 
 function blankStatus() {
   return { state: "idle", pages: 0, listed: 0, projects: 0, fetched: 0,
-    saved: 0, unchanged: 0, revisionSkipped: 0, skipped: 0, derivedErrors: 0,
+    saved: 0, unchanged: 0, revisionSkipped: 0, alreadyPresent: 0, missingOnly: false, skipped: 0, derivedErrors: 0,
     listGaps: 0, excluded: 0, processed: 0, skipReasons: {}, scanFinished: false, verifiedComplete: false, lastError: null,
-    retryAt: null, lastSuccessfulAt: null };
+    retryAt: null, lastSuccessfulAt: null, errorStage: null };
 }
 
 function phase(kind, projectId = null) {
@@ -112,11 +116,11 @@ class SyncEngine {
     if (!this.running) this.status = { ...this.status, state: "cancelled" };
   }
 
-  newPlan(identity) {
+  newPlan(identity, missingOnly = false) {
     return { identity: { accountId: identity.accountId, userId: identity.userId },
       key: m.identityKey(identity), phase: phase("ordinary"), projects: new Map(),
       chats: new Map(), projectIds: null, projectIndex: 0, queue: null, queueIndex: 0,
-      invalidated: false };
+      invalidated: false, missingOnly };
   }
 
   assertCurrent(plan, signal) {
@@ -271,10 +275,14 @@ class SyncEngine {
       this.skip("PROJECT_MISMATCH");
       return;
     }
-    if (item.revision !== null) {
+    if (plan.missingOnly || item.revision !== null) {
       const previous = await this.store.getRevision(plan.identity, item.id);
       this.assertCurrent(plan, signal);
-      if (previous.exists && previous.revision === item.revision && previous.projectId === item.projectId) {
+      if (plan.missingOnly && previous.exists && previous.projectId === item.projectId) {
+        this.status.alreadyPresent++;
+        return;
+      }
+      if (item.revision !== null && previous.exists && previous.revision === item.revision && previous.projectId === item.projectId) {
         this.status.revisionSkipped++;
         return;
       }
@@ -286,11 +294,12 @@ class SyncEngine {
       this.status.fetched++;
     } catch (error) {
       if ([404, 423].includes(httpStatus(error))) {
-        this.skip("INELIGIBLE_CHAT");
+        this.skip("INELIGIBLE_HTTP_" + httpStatus(error));
         return;
       }
       if (["PARTIAL_HISTORY", "PROJECT_MISMATCH", "INELIGIBLE_CHAT", "STREAMING_OR_UNKNOWN", "PAYLOAD_LIMIT",
-        "TEMPORARY_OR_UNKNOWN"].includes(error?.code)) {
+        "TEMPORARY_OR_UNKNOWN", "STREAMING_ACTIVE", "STREAM_STATUS_UNKNOWN", "STREAM_STATUS_UNAVAILABLE",
+        "INELIGIBLE_TEMPORARY", "INELIGIBLE_CONTEXT", "INELIGIBLE_READ_ONLY", "INELIGIBLE_OWNER", "INELIGIBLE_PROJECT"].includes(error?.code)) {
         this.skip(error.code);
         return;
       }
@@ -318,7 +327,7 @@ class SyncEngine {
     this.status.state = "fetching";
   }
 
-  async run({ resume = false, signal: external } = {}) {
+  async run({ resume = false, missingOnly = false, signal: external } = {}) {
     if (this.running) m.fail("SYNC_BUSY");
     if (!this.enabled) return { ...blankStatus(), state: "disabled" };
     if (this.retryAt !== null && this.clock() < this.retryAt) {
@@ -339,9 +348,10 @@ class SyncEngine {
         plan = this.plan;
         if (!plan || plan.key !== key || plan.invalidated || this.status.state !== "paused") m.fail("NO_RESUMABLE_SCAN");
       } else {
-        this.plan = plan = this.newPlan(identity);
+        this.plan = plan = this.newPlan(identity, missingOnly === true);
         this.status = blankStatus();
         this.statusKey = key;
+        this.status.missingOnly = plan.missingOnly;
         this.status.lastSuccessfulAt = this.lastSuccessfulAt.get(key) ?? null;
         this.watch(plan);
         this.assertCurrent(plan, signal);
@@ -349,6 +359,7 @@ class SyncEngine {
       }
       this.assertCurrent(plan, signal);
       this.status.lastError = null;
+      this.status.errorStage = null;
       this.status.retryAt = null;
       this.status.state = plan.phase ? "listing" : "fetching";
       for (let pages = 0; plan.phase && !this.pauseRequested && pages < this.pageBudget; pages++) await this.listPage(plan, signal);
@@ -368,7 +379,7 @@ class SyncEngine {
       }
       this.status.scanFinished = true;
       this.status.state = "idle";
-      if (!this.status.skipped && !this.status.derivedErrors && !this.status.listGaps) {
+      if (!plan.missingOnly && !this.status.skipped && !this.status.derivedErrors && !this.status.listGaps) {
         this.status.lastSuccessfulAt = new Date(this.clock()).toISOString();
         this.lastSuccessfulAt.set(plan.key, this.status.lastSuccessfulAt);
       }
@@ -377,6 +388,9 @@ class SyncEngine {
     } catch (error) {
       const status = httpStatus(error);
       const code = safeCode(error);
+      const errorStage = ["LIST","DETAIL","STREAM_STATUS","RECOVER","COMMIT"].includes(error?.stage) ? error.stage :
+        this.status.state === "committing" ? "COMMIT" : this.status.state === "listing" ? "LIST" :
+        this.status.state === "fetching" ? "DETAIL" : "RECOVER";
       if (!this.enabled) {
         this.status = { ...blankStatus(), state: "disabled" };
         this.plan = null;
@@ -384,9 +398,15 @@ class SyncEngine {
         this.status = { ...this.status, state: "cancelled", lastError: plan?.invalidated || code === "ACCOUNT_CHANGED" ? "ACCOUNT_CHANGED" : "CANCELLED" };
         this.plan = null;
       } else if (code === "RATE_LIMITED") {
-        this.status = { ...this.status, state: "paused", lastError: code, retryAt: this.retryAt };
+        this.status = { ...this.status, state: "paused", lastError: code, errorStage, retryAt: this.retryAt };
+      } else if (plan && this.plan === plan && ![401, 403].includes(status) &&
+          (["FETCH_FAILED", "FETCH_TIMEOUT", "BODY_READ_FAILED"].includes(code) ||
+            status === 408 || status >= 500 && status <= 599 ||
+            plan.queue !== null && (code === "SYNC_ERROR" || status >= 400 && status <= 499))) {
+        // Повтор только явным действием. Не теряем позицию и не обходим отказ доступа.
+        this.status = { ...this.status, state: "paused", lastError: code, errorStage };
       } else {
-        this.status = { ...this.status, state: "failed", lastError: [401, 403].includes(status) ? "AUTH_REQUIRED" : code };
+        this.status = { ...this.status, state: "failed", lastError: [401, 403].includes(status) ? "AUTH_REQUIRED" : code, errorStage };
         this.plan = null;
       }
       return this.getStatus();

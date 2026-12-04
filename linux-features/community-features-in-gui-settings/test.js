@@ -1296,7 +1296,7 @@ test("local history General panel composes with the community catalog in build o
   fs.writeFileSync(f.target, history);
   assert.equal(applySettingsPatch(f.app, f.context).changed, true);
   const combined = fs.readFileSync(f.target, "utf8");
-  assert.ok(combined.includes("communityLocalHistorySettingsV8"));
+  assert.ok(combined.includes("communityLocalHistorySettingsV9"));
   assert.ok(combined.includes(UI));
   assert.equal(applySettings(combined), combined);
   assert.equal(applySettingsPatch(f.app, f.context).changed, false);

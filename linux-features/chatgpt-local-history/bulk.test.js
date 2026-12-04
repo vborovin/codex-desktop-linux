@@ -239,8 +239,8 @@ test("облачный адаптер: исключения, несовмест�
   const signal = new AbortController().signal;
   await assert.rejects(adapter.listConversations(0, { archived: false }, signal), { code: "INVALID_PAGE" });
   mode = "stream";
-  await assert.rejects(adapter.getConversation("normal", { projectId: null, forceFull: true }, signal), { code: "STREAMING_OR_UNKNOWN" });
-  await assert.rejects(adapter.getConversation("normal", { projectId: "g-p-unknown", forceFull: true }, signal), { code: "INELIGIBLE_CHAT" });
+  await assert.rejects(adapter.getConversation("normal", { projectId: null, forceFull: true }, signal), { code: "STREAMING_ACTIVE" });
+  await assert.rejects(adapter.getConversation("normal", { projectId: "g-p-unknown", forceFull: true }, signal), { code: "INELIGIBLE_PROJECT" });
 });
 
 test("worker: отмена до записи и чужая identity не принимаются", async t => {
@@ -253,4 +253,59 @@ test("worker: отмена до записи и чужая identity не при�
   store.revoke();
   await assert.rejects(store.saveConversation(identity, value), { code: "ACCOUNT_CHANGED" });
   assert.equal(fs.readdirSync(root).length, 0);
+});
+
+
+test("массовый проход: HTTP 500 на stream_status сохраняет очередь, продолжение повторяет только текущий чат", async t=>{
+  let failed=false;
+  const f=fixture(t,{fetch:async route=>{
+    if(route==="/conversation/chat-3/stream_status"&&!failed){failed=true;return response({},500);}
+  }});
+  await f.call("syncStart");
+  let s=await f.until(v=>!v.running&&v.state==="paused");
+  assert.equal(s.lastError,"HTTP_500");
+  assert.equal(s.errorStage,"STREAM_STATUS");
+  assert.equal(s.saved,3);
+  assert.equal(s.processed,3);
+  assert.equal((await f.call("syncResumeAll")).ok,true);
+  s=await f.until(v=>!v.running&&v.scanFinished);
+  assert.equal(s.saved,14);
+  assert.equal(f.calls.filter(c=>c.route==="/conversation/chat-0").length,1);
+  assert.equal(f.calls.filter(c=>c.route==="/conversation/chat-3").length,2);
+});
+
+test("массовый проход: дозагрузка проверенного существующего архива не делает GET для старых бесед",async t=>{
+  const f=fixture(t);
+  await f.call("syncStart");
+  await f.until(v=>!v.running&&v.state==="paused");
+  await f.call("syncCancel");
+  await f.until(v=>!v.running);
+  const count=f.calls.length;
+  assert.equal((await f.call("syncMissing")).ok,true);
+  let s=await f.until(v=>!v.running&&v.state==="paused");
+  assert.equal(s.alreadyPresent,10);
+  assert.equal(s.saved,0);
+  await f.call("syncResumeAll");
+  s=await f.until(v=>!v.running&&v.scanFinished);
+  assert.equal(s.alreadyPresent,10);
+  assert.equal(s.saved,4);
+  assert.equal(s.lastSuccessfulAt,null);
+  assert.ok(!f.calls.slice(count).some(c=>c.route==="/conversation/chat-0"));
+});
+
+test("массовый проход: причины пропусков различаются, сетевой сбой не раскрывает исходное исключение",async t=>{
+  const f=fixture(t,{fetch:async route=>{
+    if(route==="/conversation/chat-0")return response(conversation("chat-0",projectId,{is_read_only:true}));
+    if(route==="/conversation/chat-1/stream_status")return response({status:"IS_STREAMING"});
+    if(route==="/conversation/chat-2/stream_status")return response({status:"unknown"});
+    if(route==="/conversation/chat-3/stream_status")return response({},404);
+    if(route==="/conversation/chat-4")throw Error("PRIVATE ERROR TEXT");
+  }});
+  await f.call("syncStart");
+  const s=await f.until(v=>!v.running&&v.state==="paused");
+  assert.deepEqual(s.skipReasons,{INELIGIBLE_READ_ONLY:1,STREAMING_ACTIVE:1,STREAM_STATUS_UNKNOWN:1,STREAM_STATUS_UNAVAILABLE:1});
+  assert.equal(s.processed,4);
+  assert.equal(s.lastError,"FETCH_FAILED");
+  assert.equal(s.errorStage,"DETAIL");
+  assert.doesNotMatch(JSON.stringify(s),/PRIVATE ERROR TEXT/);
 });

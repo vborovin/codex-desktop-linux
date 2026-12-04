@@ -126,28 +126,47 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
     try { lifetime(); } catch { m.fail("ACCOUNT_CHANGED"); }
     if (!same(identity, client.getCachedAuthenticatedPrincipal())) m.fail("ACCOUNT_CHANGED");
   }
-  async function get(route, signal, headers) {
+  async function get(route, signal, headers, stage = "LIST") {
     check(signal);
     const wait = Math.max(0, 1000 - (clock() - lastRequest));
     if (wait) await sleep(wait, signal);
     check(signal);
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
     lastRequest = clock();
-    const result = await fetchResponse(route, {
-      method: "GET", expectedPrincipal: identity, signal: requestSignal,
-      headers: { "ChatGPT-Account-ID": identity.accountId, ...headers },
-    });
+    let result;
+    try {
+      result = await fetchResponse(route, {
+        method: "GET", expectedPrincipal: identity, signal: requestSignal,
+        headers: { "ChatGPT-Account-ID": identity.accountId, ...headers },
+      });
+    } catch (error) {
+      check(signal);
+      // Не выводим текст исключения upstream. Не превращаем отказ авторизации в повтор.
+      const status = error?.status ?? error?.statusCode;
+      if (Number.isInteger(status) && status >= 400 && status <= 599) {
+        throw Object.assign(new Error("HTTP_ERROR"), { status, stage, upstreamRetried: true,
+          retryAfterMs: Number.isFinite(error?.retryAfterMs) ? error.retryAfterMs : undefined });
+      }
+      throw Object.assign(new Error("FETCH_FAILED"), { code: requestSignal.aborted ? "FETCH_TIMEOUT" : "FETCH_FAILED", stage, upstreamRetried: true });
+    }
     check(signal);
-    if (!result?.response || !Number.isInteger(result.response.status)) m.fail("INVALID_RESPONSE");
+    if (!result?.response || !Number.isInteger(result.response.status)) throw Object.assign(new Error("INVALID_RESPONSE"), { code: "INVALID_RESPONSE", stage });
     const response = result.response;
     const bodySignal = result.signal ? AbortSignal.any([requestSignal, result.signal]) : requestSignal;
     if (!response.ok) {
       const error = Object.assign(new Error("HTTP_ERROR"), { status: response.status,
-        retryAfterMs: retryAfter(response, clock), upstreamRetried: true });
+        retryAfterMs: retryAfter(response, clock), upstreamRetried: true, stage });
       try { await response.body?.cancel(); } catch {}
       throw error;
     }
-    const value = await readJson(response, bodySignal);
+    let value;
+    try { value = await readJson(response, bodySignal); }
+    catch (error) {
+      check(signal);
+      const code = ["PAYLOAD_LIMIT", "INVALID_JSON", "INVALID_RESPONSE"].includes(error?.code) ? error.code :
+        requestSignal.aborted ? "FETCH_TIMEOUT" : "BODY_READ_FAILED";
+      throw Object.assign(new Error(code), { code, stage, upstreamRetried: true });
+    }
     check(signal);
     return value;
   }
@@ -182,16 +201,27 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
     },
     async getConversation(id, { projectId, forceFull }, signal) {
       if (forceFull !== true) m.fail("PARTIAL_HISTORY");
-      if (projectId !== null && !allowedProjects.has(projectId)) m.fail("INELIGIBLE_CHAT");
+      if (projectId !== null && !allowedProjects.has(projectId)) m.fail("INELIGIBLE_PROJECT");
       const route = "/conversation/" + encodeURIComponent(routeId(id));
       const headers = projectId === null ? {} : { "chatgpt-project-id": m.id(projectId) };
-      const payload = await get(route, signal, headers);
+      const payload = await get(route, signal, headers, "DETAIL");
       if (!m.record(payload) || payload.conversation_id !== id || !m.record(payload.mapping) ||
           payload.pagination != null || payload.page_info != null) m.fail("PARTIAL_HISTORY");
-      if (restricted(payload)) m.fail("INELIGIBLE_CHAT");
+      // Те же ограничения, но различимые причины отказа. Ничего не ослабляем.
+      if (payload.is_temporary_chat === true || payload.is_temporary === true || payload.is_ephemeral === true ||
+          payload.history_off === true || payload.is_do_not_remember === true) m.fail("INELIGIBLE_TEMPORARY");
+      if (payload.is_read_only === true) m.fail("INELIGIBLE_READ_ONLY");
+      if (restricted(payload)) m.fail("INELIGIBLE_CONTEXT");
+      if (payload.owner?.user_id != null && payload.owner.user_id !== identity.userId) m.fail("INELIGIBLE_OWNER");
       assertEligible(payload, { ...identity, conversationId: id, projectId });
-      const status = await get(route + "/stream_status", signal, headers);
-      if (!["COMPLETE", "FAILURE"].includes(status?.status)) m.fail("STREAMING_OR_UNKNOWN");
+      let status;
+      try { status = await get(route + "/stream_status", signal, headers, "STREAM_STATUS"); }
+      catch (error) {
+        if ([404, 423].includes(error?.status)) m.fail("STREAM_STATUS_UNAVAILABLE");
+        throw error;
+      }
+      if (status?.status === "IS_STREAMING") m.fail("STREAMING_ACTIVE");
+      if (!["COMPLETE", "FAILURE"].includes(status?.status)) m.fail("STREAM_STATUS_UNKNOWN");
       check(signal);
       return { conversationId: id, projectId, completeness: "full", temporary: false, streaming: false,
         revisionTrusted: false, revision: null, payload };

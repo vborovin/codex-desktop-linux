@@ -72,7 +72,7 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
     // exposed only through the dedicated status command.
     entry.pauseRequested = false;
     async function runBatches() {
-      let result = await entry.engine.run({ resume });
+      let result = await entry.engine.run({ resume, missingOnly: entry.missingOnly });
       cooldown = Math.max(cooldown, result.retryAt ?? 0);
       while (continuous && !entry.revoked && !entry.pauseRequested &&
           result.state === "paused" && !result.lastError && result.retryAt === null) {
@@ -97,7 +97,7 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
     void entry.run.catch(() => {});
   }
 
-  async function start(event, client) {
+  async function start(event, client, missingOnly = false) {
     if (busy() || manualBusy()) m.fail("ARCHIVE_BUSY");
     if (cooldown > clock()) m.fail("RATE_LIMITED");
     if (typeof workerSource !== "string" && makeStore === createArchiveWorkerStore) m.fail("ARCHIVE_WORKER_FAILED");
@@ -119,16 +119,17 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
       const answer = await electron.dialog.showMessageBox(parent, {
         type: "question", buttons: ["Начать", "Отмена"], defaultId: 1, cancelId: 1, noLink: true,
         title: "Локальная история ChatGPT",
-        message: "Начать синхронизацию истории текущего аккаунта?",
+        message: missingOnly ? "Дозагрузить отсутствующие беседы текущего аккаунта?" : "Начать синхронизацию истории текущего аккаунта?",
         detail: "Будут прочитаны обычные и архивированные чаты, проекты и полные беседы. " +
           "Копии хранятся на этом компьютере без шифрования. Облачные данные не изменятся. " +
+          (missingOnly ? "Уже сохраненные и проверенные локальные снимки в том же проекте не скачиваются повторно. Их актуальность не проверяется. " : "") +
           "Первый проход выполняется порциями до 25 страниц и 10 бесед, продолжение вручную.",
       });
       if (answer.response !== 0) return { ok: false, code: "CANCELLED" };
       lifetime();
       if (!matches(identity, client.getCachedAuthenticatedPrincipal()) || verifySender(event) !== client || manualBusy()) m.fail("ACCOUNT_CHANGED");
       entry = { identity, client, lifetime, sender: event.sender, frame: event.senderFrame,
-        revoked: false, finished: false, closing: false, run: null };
+        revoked: false, finished: false, closing: false, run: null, missingOnly };
       session = entry;
       const adapter = makeAdapter({ client, fetchResponse: fetch.bind(context.fetchWrapper), identity,
         lifetime: () => assertSession(entry), assertEligible, clock, sleep });
@@ -158,7 +159,7 @@ function createBulkService({ electron, verifySender, contextFor, manualBusy, ass
 
   async function handle(event, client, operation) {
     if (operation === "syncStatus") return { ok: true, status: status(event, client) };
-    if (operation === "syncStart") return start(event, client);
+    if (operation === "syncStart" || operation === "syncMissing") return start(event, client, operation === "syncMissing");
     const entry = session;
     if (!authorized(event, client, entry) || entry.finished) m.fail("NO_RESUMABLE_SCAN");
     if (operation === "syncCancel") {
