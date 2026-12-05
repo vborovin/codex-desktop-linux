@@ -1,0 +1,183 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { createHash, randomUUID } = require("node:crypto");
+
+const MAX_JOBS = 256, MAX_EVENTS = 512, MAX_BYTES = 1024 * 1024;
+const KEY = /^[A-Za-z0-9_-]{1,128}$/;
+const STATES = new Set(["queued", "running", "succeeded", "failed", "cancelled", "unknown"]);
+const hash = value => createHash("sha256").update(value).digest("hex");
+const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v) &&
+  Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
+const key = v => typeof v === "string" && KEY.test(v);
+const number = v => Number.isSafeInteger(v) && v >= 0;
+const copy = v => structuredClone(v);
+class JobError extends Error { constructor(code) { super(code); this.code = code; } }
+const fail = code => { throw new JobError(code); };
+
+// Только явно перечисленные локальные операции. Текст черновика не сохраняется.
+function command(method, params) {
+  if (method === "app.focus" && exact(params, [])) return {method, params:{}};
+  if (method === "chat.open" && exact(params, ["conversationId"]) && key(params.conversationId))
+    return {method, params:{conversationId:params.conversationId}};
+  fail("INVALID_JOB");
+}
+function validResult(method, value) {
+  const field = method === "app.focus" ? "requested" : "accepted";
+  return exact(value, [field]) && value[field] === true;
+}
+function validate(data) {
+  const bad = () => fail("INVALID_JOB_STORE");
+  if (!exact(data,["seq","jobs","events"]) || !number(data.seq) || !Array.isArray(data.jobs) ||
+      data.jobs.length > MAX_JOBS || !Array.isArray(data.events) || data.events.length > MAX_EVENTS) bad();
+  const ids = new Set(), keys = new Set();
+  let running = 0;
+  for (const j of data.jobs) {
+    if (!exact(j,["id","key","method","params","state","createdAt","updatedAt","cancelRequested","result","error"]) ||
+        !key(j.id) || !key(j.key) || ids.has(j.id) || keys.has(j.key) || !STATES.has(j.state) ||
+        !number(j.createdAt) || !number(j.updatedAt) || typeof j.cancelRequested !== "boolean") bad();
+    try { command(j.method,j.params); } catch { bad(); }
+    if (j.state === "succeeded" ? !validResult(j.method,j.result) : j.result !== null) bad();
+    const expected = j.state === "unknown" ? "OUTCOME_UNKNOWN" : j.state === "failed" ? "PERMISSION_DENIED" : null;
+    if (j.error !== expected || (j.state === "queued" && j.cancelRequested)) bad();
+    if (j.state === "running" && ++running > 1) bad();
+    ids.add(j.id);keys.add(j.key);
+  }
+  let seq = data.seq - data.events.length;
+  if (seq < 0 || data.events.length !== Math.min(data.seq,MAX_EVENTS)) bad();
+  for (const e of data.events) {
+    if (!exact(e,["seq","id","type","at"]) || e.seq !== ++seq || !ids.has(e.id) || !number(e.at) ||
+        !(STATES.has(e.type) || e.type === "cancel_requested")) bad();
+  }
+  return data;
+}
+function privateDir(dir, create = false) {
+  if (create) { try {fs.mkdirSync(dir,{mode:0o700});} catch(e){if(e.code!=="EEXIST")throw e;} }
+  const st=fs.lstatSync(dir);
+  if (!st.isDirectory() || st.uid!==process.getuid() || (st.mode&0o777)!==0o700 || fs.realpathSync(dir)!==dir)
+    fail("UNSAFE_JOB_STORE");
+}
+function readState(file, owner) {
+  let fd;
+  try {fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
+  catch(e){if(e.code==="ENOENT")return {seq:0,jobs:[],events:[]};throw e;}
+  try {
+    const st=fs.fstatSync(fd);
+    if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o777)!==0o600||st.size>MAX_BYTES)fail("UNSAFE_JOB_STORE");
+    const buf=Buffer.alloc(MAX_BYTES+1);let size=0;
+    while(size<buf.length){const n=fs.readSync(fd,buf,size,buf.length-size,null);if(!n)break;size+=n;}
+    if(size>MAX_BYTES)fail("INVALID_JOB_STORE");
+    let envelope;
+    try{envelope=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buf.subarray(0,size)));}catch{fail("INVALID_JOB_STORE");}
+    if(!exact(envelope,["version","owner","data","digest"])||envelope.version!==1||envelope.owner!==owner||
+        !exact(envelope.data,["seq","jobs","events"])||envelope.digest!==hash(JSON.stringify(envelope.data)))fail("INVALID_JOB_STORE");
+    return validate(envelope.data);
+  }finally{fs.closeSync(fd);}
+}
+function writeState(dir,file,owner,data) {
+  validate(data);
+  const text=JSON.stringify({version:1,owner,data,digest:hash(JSON.stringify(data))});
+  if(Buffer.byteLength(text)>MAX_BYTES)fail("JOB_STORE_FULL");
+  const tmp=path.join(dir,".pending-"+randomUUID());
+  let fd,created=false;
+  try{
+    fd=fs.openSync(tmp,"wx",0o600);created=true;
+    fs.writeFileSync(fd,text);fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;
+    fs.renameSync(tmp,file);
+    const d=fs.openSync(dir,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY);
+    try{fs.fsyncSync(d);}finally{fs.closeSync(d);}
+  }finally{if(fd!==undefined)fs.closeSync(fd);if(created)fs.rmSync(tmp,{force:true});}
+}
+
+// root предоставляется доверенным владельцем, principal не поступает из запроса.
+// Один писатель на аккаунт. Оставшийся после аварии lock не снимается автоматически.
+function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
+  if(process.platform!=="linux"||typeof root!=="string"||!path.isAbsolute(root)||
+      !principal||!key(principal.accountId)||!key(principal.userId)||typeof authorize!=="function"||typeof execute!=="function")
+    fail("INVALID_JOB_STORE");
+  const identity=Object.freeze({accountId:principal.accountId,userId:principal.userId});
+  const owner=hash(JSON.stringify([identity.accountId,identity.userId]));
+  privateDir(root);
+  const dir=path.join(root,owner);privateDir(dir,true);
+  const file=path.join(dir,"jobs.json"), lock=path.join(dir,".writer.lock");
+  let lockFd;
+  try{lockFd=fs.openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")fail("JOB_STORE_BUSY");throw e;}
+  let data,poisoned=false,closed=false,closing=false,active=null,controller=null,closePromise;
+  function usable(){if(poisoned||closed||closing)fail("JOB_STORE_UNAVAILABLE");}
+  function event(next,j,type){
+    const at=clock();if(!number(at)||next.seq===Number.MAX_SAFE_INTEGER)fail("INVALID_JOB_STORE");
+    j.updatedAt=at;next.events.push({seq:++next.seq,id:j.id,type,at});
+    if(next.events.length>MAX_EVENTS)next.events.shift();
+  }
+  function commit(next){
+    if(poisoned)fail("JOB_STORE_UNAVAILABLE");
+    try{writeState(dir,file,owner,next);data=next;}catch{poisoned=true;controller?.abort();fail("JOB_STORE_UNAVAILABLE");}
+  }
+  function change(id,state,error=null,result=null){
+    const next=copy(data),j=next.jobs.find(x=>x.id===id);
+    j.state=state;j.error=error;j.result=result;event(next,j,state);commit(next);return copy(j);
+  }
+  function permitted(c){return authorize(copy(c),identity)===true;}
+  function find(id){if(!key(id))fail("INVALID_JOB");const j=data.jobs.find(x=>x.id===id);if(!j)fail("JOB_NOT_FOUND");return j;}
+  try{
+    data=readState(file,owner);
+    const next=copy(data);
+    for(const j of next.jobs)if(j.state==="running"){
+      j.state="unknown";j.error="OUTCOME_UNKNOWN";event(next,j,"unknown");
+    }
+    commit(next);
+  }catch(error){fs.closeSync(lockFd);fs.unlinkSync(lock);throw error;}
+
+  function submit({idempotencyKey,method,params}={}){
+    usable();if(!key(idempotencyKey))fail("INVALID_JOB");
+    const c=command(method,params);if(!permitted(c))fail("PERMISSION_DENIED");
+    const prior=data.jobs.find(j=>j.key===idempotencyKey);
+    if(prior){if(JSON.stringify(command(prior.method,prior.params))!==JSON.stringify(c))fail("IDEMPOTENCY_CONFLICT");return copy(prior);}
+    if(data.jobs.length>=MAX_JOBS)fail("JOB_STORE_FULL");
+    const at=clock();if(!number(at))fail("INVALID_JOB_STORE");
+    const next=copy(data),j={id:randomUUID(),key:idempotencyKey,...c,state:"queued",createdAt:at,updatedAt:at,
+      cancelRequested:false,result:null,error:null};
+    next.jobs.push(j);event(next,j,"queued");commit(next);return copy(j);
+  }
+  function status(id){usable();return copy(find(id));}
+  function list(){usable();return copy(data.jobs);}
+  function events(after=0){
+    usable();if(!number(after)||after>data.seq)fail("INVALID_JOB");
+    return {cursor:data.seq,gap:after<data.seq-data.events.length,events:copy(data.events.filter(e=>e.seq>after))};
+  }
+  function cancel(id){
+    usable();const j=find(id);
+    if(j.state==="queued")return change(id,"cancelled");
+    if(j.state!=="running"||j.cancelRequested)return copy(j);
+    const next=copy(data),target=next.jobs.find(x=>x.id===id);
+    target.cancelRequested=true;event(next,target,"cancel_requested");commit(next);controller?.abort();return copy(target);
+  }
+  async function runNext(){
+    usable();if(active)fail("BUSY");
+    const j=data.jobs.find(x=>x.state==="queued");if(!j)return null;
+    const c=command(j.method,j.params);if(!permitted(c))fail("PERMISSION_DENIED");
+    change(j.id,"running");controller=new AbortController();const signal=controller.signal;
+    active=Promise.resolve().then(async()=>{
+      if(signal.aborted)return change(j.id,"cancelled");
+      // Повторная авторизация непосредственно перед вызовом. Отказ еще не имеет побочного эффекта.
+      let allowed=false;try{allowed=permitted(c);}catch{}
+      if(!allowed)return change(j.id,"failed","PERMISSION_DENIED");
+      let result;
+      try{result=await execute(copy(c),{signal,principal:identity});}catch{}
+      // Не обещаем отсутствие эффекта после ошибки или отмены начатой операции.
+      if(signal.aborted||!validResult(j.method,result))return change(j.id,"unknown","OUTCOME_UNKNOWN");
+      return change(j.id,"succeeded",null,result);
+    });
+    try{return await active;}finally{active=null;controller=null;}
+  }
+  function close(){
+    if(closePromise)return closePromise;
+    closing=true;controller?.abort();
+    closePromise=(async()=>{
+      try{await active;}finally{closed=true;fs.closeSync(lockFd);fs.unlinkSync(lock);}
+    })();return closePromise;
+  }
+  return {submit,status,list,events,cancel,runNext,close};
+}
+module.exports={openJobs,JobError,MAX_JOBS,MAX_EVENTS};
