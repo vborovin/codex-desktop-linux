@@ -74,7 +74,7 @@ function createDispatcher({ handlers = {}, grants = ["bridge.read"], audit = () 
   }
 
   async function dispatch(request, signal) {
-    const {id, method, params} = request;
+    const {method, params} = request;
     let code = "OK", acquired = false;
     try {
       if (!routes.has(method)) fail("METHOD_NOT_FOUND");
@@ -94,7 +94,7 @@ function createDispatcher({ handlers = {}, grants = ["bridge.read"], audit = () 
     } finally {
       if (acquired) active = false;
       // Неизвестные имена и пользовательские данные не журналируются.
-      try { audit({id,method:own(definitions,method)?method:"unknown",code}); } catch {}
+      try { Promise.resolve(audit({method:own(definitions,method)?method:"unknown",code})).catch(()=>{}); } catch {}
     }
   }
 

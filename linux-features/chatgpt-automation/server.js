@@ -37,7 +37,7 @@ async function startServer({ runtimeDir = process.env.XDG_RUNTIME_DIR, dispatche
     if (!accepting || sockets.size >= maxConnections) {socket.destroy();return;}
     sockets.add(socket);
     const controller = new AbortController();
-    let pending = Buffer.alloc(0), dispatched = false, finished = false, id = null;
+    let pending = Buffer.alloc(0), dispatched = false, finished = false, id = null, drainTimer;
     const timer = setTimeout(() => {
       controller.abort();
       finish(null,new BridgeError("TIMEOUT"));
@@ -47,10 +47,10 @@ async function startServer({ runtimeDir = process.env.XDG_RUNTIME_DIR, dispatche
       finished=true;clearTimeout(timer);
       socket.end(encodeResponse(id,result,error));
       // Ограничиваем и время ожидания чтения ответа клиентом.
-      socket.setTimeout(1000,()=>socket.destroy());
+      drainTimer=setTimeout(()=>socket.destroy(),1000);
     }
     socket.on("error",()=>{controller.abort();socket.destroy();});
-    socket.on("close",()=>{clearTimeout(timer);controller.abort();sockets.delete(socket);});
+    socket.on("close",()=>{clearTimeout(timer);clearTimeout(drainTimer);controller.abort();sockets.delete(socket);});
     socket.on("end",()=>{
       if(!dispatched){controller.abort();finish(null,new BridgeError("INVALID_REQUEST"));}
     });
