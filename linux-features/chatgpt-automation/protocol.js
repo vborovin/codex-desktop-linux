@@ -1,0 +1,116 @@
+"use strict";
+
+const { timingSafeEqual } = require("node:crypto");
+
+const VERSION = 1;
+const MAX_REQUEST = 16384;
+const MAX_RESPONSE = 65536;
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const TOKEN = /^[a-f0-9]{64}$/;
+const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const own = (value, key) => Object.hasOwn(value, key);
+const exact = (value, keys) => record(value) && Object.keys(value).length === keys.length &&
+  keys.every(key => own(value, key));
+
+class BridgeError extends Error {
+  constructor(code) { super(code); this.code = code; }
+}
+const fail = code => { throw new BridgeError(code); };
+const CODES = new Set(["INVALID_REQUEST", "UNSUPPORTED_VERSION", "UNAUTHORIZED", "METHOD_NOT_FOUND",
+  "INVALID_PARAMS", "PERMISSION_DENIED", "BUSY", "TIMEOUT", "CANCELLED", "UNAVAILABLE",
+  "RESULT_TOO_LARGE", "INTERNAL_ERROR"]);
+
+function errorCode(error) {
+  return error instanceof BridgeError && CODES.has(error.code) ? error.code : "INTERNAL_ERROR";
+}
+
+function authenticate(expected, actual) {
+  return typeof actual === "string" && TOKEN.test(actual) &&
+    timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(actual, "hex"));
+}
+
+function parseRequest(bytes, token) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX_REQUEST) fail("INVALID_REQUEST");
+  let value;
+  try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
+  catch { fail("INVALID_REQUEST"); }
+  if (!exact(value, ["v", "id", "token", "method", "params"]) ||
+      typeof value.id !== "string" || !ID.test(value.id)) fail("INVALID_REQUEST");
+  if (!authenticate(token, value.token)) fail("UNAUTHORIZED");
+  if (value.v !== VERSION) fail("UNSUPPORTED_VERSION");
+  if (typeof value.method !== "string" || value.method.length > 64 || !record(value.params))
+    fail("INVALID_REQUEST");
+  // Токен не передается адаптеру или журналу.
+  return { id: value.id, method: value.method, params: value.params };
+}
+
+const empty = p => exact(p, []);
+const chat = p => exact(p, ["conversationId"]) && typeof p.conversationId === "string" &&
+  /^[A-Za-z0-9_-]{1,128}$/.test(p.conversationId);
+const draft = p => exact(p, ["conversationId", "text"]) && chat({conversationId:p.conversationId}) &&
+  typeof p.text === "string" && p.text.trim().length > 0 && Buffer.byteLength(p.text) <= 8192;
+
+// Каталог закрыт: нет универсального IPC, eval, URL, shell или отправки сообщения.
+const definitions = Object.freeze({
+  "bridge.status": {scope:"bridge.read", validate:empty},
+  "bridge.capabilities": {scope:"bridge.read", validate:empty},
+  "app.focus": {scope:"ui.navigate", validate:empty},
+  "chat.open": {scope:"ui.navigate", validate:chat},
+  "chat.draft": {scope:"ui.draft", validate:draft},
+});
+for (const value of Object.values(definitions)) Object.freeze(value);
+
+function createDispatcher({ handlers = {}, grants = ["bridge.read"], audit = () => {} } = {}) {
+  const permitted = new Set(grants);
+  const routes = new Map();
+  let active = false;
+  const capabilities = () => [...routes.keys()].filter(name => permitted.has(definitions[name].scope));
+  routes.set("bridge.status", () => ({protocol:VERSION, state:"ready", adapter:"core"}));
+  routes.set("bridge.capabilities", () => ({protocol:VERSION, methods:capabilities()}));
+  for (const [name, handler] of Object.entries(handlers)) {
+    if (!own(definitions,name) || routes.has(name) || typeof handler !== "function")
+      throw new TypeError("Недопустимый обработчик");
+    routes.set(name,handler);
+  }
+
+  async function dispatch(request, signal) {
+    const {id, method, params} = request;
+    let code = "OK", acquired = false;
+    try {
+      if (!routes.has(method)) fail("METHOD_NOT_FOUND");
+      const def = definitions[method];
+      if (!permitted.has(def.scope)) fail("PERMISSION_DENIED");
+      if (!def.validate(params)) fail("INVALID_PARAMS");
+      if (signal?.aborted) fail("CANCELLED");
+      if (active) fail("BUSY");
+      active = acquired = true;
+      const result = await routes.get(method)(params, {signal});
+      if (signal?.aborted) fail("CANCELLED");
+      if (!record(result)) fail("INTERNAL_ERROR");
+      return result;
+    } catch (error) {
+      code = errorCode(error);
+      fail(code);
+    } finally {
+      if (acquired) active = false;
+      // Неизвестные имена и пользовательские данные не журналируются.
+      try { audit({id,method:own(definitions,method)?method:"unknown",code}); } catch {}
+    }
+  }
+
+  return {dispatch};
+}
+
+function encodeResponse(id, result, error) {
+  const envelope = error ? {v:VERSION,id,ok:false,error:{code:errorCode(error)}} :
+    {v:VERSION,id,ok:true,result};
+  let text;
+  try { text = JSON.stringify(envelope) + "\n"; }
+  catch { return encodeResponse(id,null,new BridgeError("INTERNAL_ERROR")); }
+  if (Buffer.byteLength(text) > MAX_RESPONSE)
+    return encodeResponse(id,null,new BridgeError("RESULT_TOO_LARGE"));
+  return text;
+}
+
+module.exports = { VERSION, MAX_REQUEST, MAX_RESPONSE, BridgeError, errorCode,
+  parseRequest, createDispatcher, encodeResponse };

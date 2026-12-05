@@ -1,0 +1,6 @@
+{
+  "id": "chatgpt-automation",
+  "title": "ChatGPT Community Automation (experimental core)",
+  "description": "Local command protocol core. No Electron integration or automatic startup in A01.",
+  "defaultEnabled": false
+}
