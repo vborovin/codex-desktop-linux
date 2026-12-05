@@ -178,6 +178,6 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
       try{await active;}finally{closed=true;fs.closeSync(lockFd);fs.unlinkSync(lock);}
     })();return closePromise;
   }
-  return {submit,status,list,events,cancel,runNext,close};
+  return Object.freeze({ownerKey:owner,submit,status,list,events,cancel,runNext,close});
 }
 module.exports={openJobs,JobError,MAX_JOBS,MAX_EVENTS};
