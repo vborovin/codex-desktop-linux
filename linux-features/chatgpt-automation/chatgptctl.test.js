@@ -78,3 +78,37 @@ test("неверный ID ответа и превышение лимита от
   const opts={root:f.root,method:"bridge.status",params:{}};await assert.rejects(call(opts),{code:"INVALID_RESPONSE"});
   payload="x".repeat(65537);await assert.rejects(call(opts),{code:"INVALID_RESPONSE"});
 });
+
+
+test("workflow через реальный сокет: импорт stdin, экспорт, запуск и отдельное подтверждение",linux,async t=>{
+  const {openEventBus}=require("./event-bus.js");
+  const {openWorkflowRuntime}=require("./workflow-runtime.js");
+  const {workflowHandlers}=require("./workflow-api.js");
+  const f=await fixture(t),store=path.join(f.root,"workflow-store");
+  await fs.mkdir(store,{mode:0o700});
+  const principal={accountId:"account",userId:"user"},guard=()=>{},authorize=()=>true;
+  const jobs=openJobs({root:store,principal,authorize,execute:async()=>({requested:true})});f.clean.push(()=>jobs.close());
+  const bus=openEventBus({root:store,principal,guard,sources:[]});f.clean.push(()=>bus.close());
+  const runtime=openWorkflowRuntime({root:store,principal,jobs,bus,guard,authorize});f.clean.push(()=>runtime.close());
+  const definition={version:2,id:"wf",trigger:{type:"manual"},variables:[],
+    steps:[{id:"confirm",type:"approval",label:"Подтвердить",timeoutMs:60000},{id:"focus",type:"action",method:"app.focus",params:{}}]};
+  await f.start(createDispatcher({handlers:workflowHandlers({runtime,guard}),grants:["workflow.read","workflow.manage","workflow.run","workflow.approve"]}));
+  async function cli(args,input=""){
+    const r=await f.cli(["--json","workflow",...args],input);
+    assert.equal(r.exit,0,r.stderr);return JSON.parse(r.stdout);
+  }
+  const imported=await cli(["import"],JSON.stringify(definition));
+  assert.equal(imported.enabled,false);
+  assert.deepEqual(await cli(["export","wf"]),definition);
+  runtime.arm();const run=await cli(["start","wf","request"]);runtime.tick();
+  const waiting=await cli(["run-status",run.id]);assert.equal(waiting.steps[0].label,"Подтвердить");
+  await cli(["approve",run.id,"confirm"]);runtime.tick();assert.equal(jobs.list().length,1);
+  await cli(["stop",run.id]);assert.equal(jobs.list()[0].state,"cancelled");
+  assert.equal((await cli(["run-status",run.id])).state,"stopped");
+  const large={...definition,id:"large",steps:Array.from({length:40},(_,i)=>({
+    id:"a"+i,type:"approval",label:"🙂".repeat(60),timeoutMs:60000}))};
+  runtime.importDefinition(JSON.stringify(large));
+  assert.deepEqual(await cli(["export","large"]),large);
+  const denied=await f.cli(["--json","workflow","import"],"x".repeat(12001));
+  assert.equal(denied.exit,2);assert.equal(JSON.parse(denied.stderr).error.code,"WORKFLOW_TOO_LARGE");
+});

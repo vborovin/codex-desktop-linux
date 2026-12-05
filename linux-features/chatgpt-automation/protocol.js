@@ -19,7 +19,11 @@ const fail = code => { throw new BridgeError(code); };
 const CODES = new Set(["INVALID_REQUEST", "UNSUPPORTED_VERSION", "UNAUTHORIZED", "METHOD_NOT_FOUND",
   "INVALID_PARAMS", "PERMISSION_DENIED", "BUSY", "TIMEOUT", "CANCELLED", "UNAVAILABLE",
   "RESULT_TOO_LARGE", "INTERNAL_ERROR", "SESSION_CHANGED", "TARGET_CHANGED", "DRAFT_CONFLICT",
-  "INVALID_JOB", "JOB_NOT_FOUND", "JOB_RETIRED", "IDEMPOTENCY_CONFLICT", "JOB_STORE_FULL", "JOB_STORE_UNAVAILABLE"]);
+  "INVALID_JOB", "JOB_NOT_FOUND", "JOB_RETIRED", "IDEMPOTENCY_CONFLICT", "JOB_STORE_FULL", "JOB_STORE_UNAVAILABLE",
+  "INVALID_WORKFLOW", "WORKFLOW_LIMIT", "INVALID_WORKFLOW_CONFIG", "WORKFLOW_EXISTS", "WORKFLOW_IN_USE",
+  "WORKFLOW_NOT_FOUND", "RUN_NOT_FOUND", "WORKFLOW_DEFINITION_CHANGED", "WORKFLOW_DEFINITIONS_REQUIRED",
+  "WORKFLOW_STORE_FULL", "WORKFLOW_BUSY", "WORKFLOW_PAUSED", "WORKFLOW_UNAVAILABLE", "WORKFLOW_SLOT_CONFLICT",
+  "INVALID_TRIGGER", "INVALID_APPROVAL", "APPROVAL_NOT_PENDING"]);
 
 function errorCode(error) {
   return error instanceof BridgeError && CODES.has(error.code) ? error.code : "INTERNAL_ERROR";
@@ -58,6 +62,12 @@ const jobSubmit = p => exact(p,["idempotencyKey","method","params"]) && jobKey(p
 const page = (p, key, max) => exact(p,[key,"limit"]) && Number.isSafeInteger(p[key]) && p[key]>=0 &&
   Number.isSafeInteger(p.limit) && p.limit>=1 && p.limit<=max;
 
+const digest = v => typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
+const workflowImport = p => exact(p,["text","expectedDigest"]) && typeof p.text==="string" &&
+  p.text.length>0 && Buffer.byteLength(JSON.stringify(p.text))<=12000 && (p.expectedDigest===null||digest(p.expectedDigest));
+const workflowExport = p => exact(p,["id","offset","limit"]) && jobKey(p.id) &&
+  Number.isSafeInteger(p.offset)&&p.offset>=0&&p.offset<=65536 && Number.isSafeInteger(p.limit)&&p.limit>=1&&p.limit<=4096;
+
 // Каталог закрыт: нет универсального IPC, eval, URL, shell или отправки сообщения.
 const definitions = Object.freeze({
   "bridge.status": {scope:"bridge.read", validate:empty},
@@ -71,6 +81,18 @@ const definitions = Object.freeze({
   "job.result": {scope:"jobs.read", validate:jobId},
   "job.list": {scope:"jobs.read", validate:p=>page(p,"offset",50)},
   "job.events": {scope:"jobs.read", validate:p=>page(p,"after",100)},
+  "workflow.status": {scope:"workflow.read",validate:empty},
+  "workflow.list": {scope:"workflow.read",validate:empty},
+  "workflow.export": {scope:"workflow.read",validate:workflowExport},
+  "workflow.runs": {scope:"workflow.read",validate:p=>page(p,"offset",32)},
+  "workflow.run.status": {scope:"workflow.read",validate:jobId},
+  "workflow.import": {scope:"workflow.manage",validate:workflowImport},
+  "workflow.remove": {scope:"workflow.manage",validate:p=>exact(p,["id","expectedDigest"])&&jobKey(p.id)&&digest(p.expectedDigest)},
+  "workflow.enable": {scope:"workflow.manage",validate:p=>exact(p,["id","enabled"])&&jobKey(p.id)&&typeof p.enabled==="boolean"},
+  "workflow.start": {scope:"workflow.run",validate:p=>exact(p,["id","requestId"])&&jobKey(p.id)&&jobKey(p.requestId)},
+  "workflow.stop": {scope:"workflow.run",validate:jobId},
+  "workflow.approve": {scope:"workflow.approve",validate:p=>exact(p,["id","stepId","decision"])&&jobKey(p.id)&&
+    typeof p.stepId==="string"&&/^[A-Za-z0-9_-]{1,64}$/.test(p.stepId)&&typeof p.decision==="boolean"},
 });
 for (const value of Object.values(definitions)) Object.freeze(value);
 

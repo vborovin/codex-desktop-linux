@@ -4,7 +4,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const net = require("node:net");
-const {randomUUID} = require("node:crypto");
+const {randomUUID,createHash} = require("node:crypto");
 const {VERSION,MAX_REQUEST,MAX_RESPONSE,BridgeError,errorCode,parseRequest} = require("./protocol.js");
 
 const INSTANCE = /^cg-auto-[A-Za-z0-9]{6}$/;
@@ -98,6 +98,12 @@ const HELP=`chatgptctl [--json] [--instance NAME] [--timeout MS] COMMAND
   jobs submit KEY focus | jobs submit KEY open ID
   jobs status ID | jobs result ID | jobs cancel ID
   jobs list [OFFSET [LIMIT]] | jobs events [AFTER [LIMIT]]
+  workflow status | workflow list | workflow runs [OFFSET [LIMIT]]
+  workflow import [EXPECTED_DIGEST] (JSON через stdin)
+  workflow export ID | workflow remove ID EXPECTED_DIGEST
+  workflow enable ID | workflow disable ID
+  workflow start ID REQUEST_ID | workflow run-status RUN_ID | workflow stop RUN_ID
+  workflow approve RUN_ID STEP_ID | workflow reject RUN_ID STEP_ID
   help
 `;
 function parseArgs(argv){
@@ -126,7 +132,49 @@ function parseArgs(argv){
       const limit=integer(rest[1]??String(max),max);if(!limit)fail("INVALID_ARGUMENT");
       return cmd("job."+sub,{[sub==="list"?"offset":"after"]:integer(rest[0]??"0",Number.MAX_SAFE_INTEGER),limit});}
   }
+  if(group==="workflow"){
+    const digest=s=>{if(typeof s!=="string"||!/^[0-9a-f]{64}$/.test(s))fail("INVALID_ARGUMENT");return s;};
+    if(["status","list"].includes(sub)&&!rest.length)return cmd("workflow."+sub);
+    if(sub==="runs"&&rest.length<=2){
+      const limit=integer(rest[1]??"32",32);if(!limit)fail("INVALID_ARGUMENT");
+      return cmd("workflow.runs",{offset:integer(rest[0]??"0",Number.MAX_SAFE_INTEGER),limit});
+    }
+    if(sub==="import"&&rest.length<=1)return {...cmd("workflow.import",{expectedDigest:rest.length?digest(rest[0]):null}),stdin:"workflow"};
+    if(sub==="export"&&rest.length===1)return {...cmd("workflow.export",{id:valid(rest[0]),offset:0,limit:4096}),exportWorkflow:true};
+    if(sub==="remove"&&rest.length===2)return cmd("workflow.remove",{id:valid(rest[0]),expectedDigest:digest(rest[1])});
+    if(["enable","disable"].includes(sub)&&rest.length===1)return cmd("workflow.enable",{id:valid(rest[0]),enabled:sub==="enable"});
+    if(sub==="start"&&rest.length===2)return cmd("workflow.start",{id:valid(rest[0]),requestId:valid(rest[1])});
+    if(["run-status","stop"].includes(sub)&&rest.length===1)return cmd(sub==="stop"?"workflow.stop":"workflow.run.status",{id:valid(rest[0])});
+    if(["approve","reject"].includes(sub)&&rest.length===2&&rest[1].length<=64)return cmd("workflow.approve",{id:valid(rest[0]),stepId:valid(rest[1]),decision:sub==="approve"});
+  }
   fail("INVALID_ARGUMENT");
+}
+async function workflowText(input){
+  let bytes=Buffer.alloc(0);
+  for await(const chunk of input){const b=Buffer.from(chunk);if(bytes.length+b.length>12000)fail("WORKFLOW_TOO_LARGE");bytes=Buffer.concat([bytes,b]);}
+  let text;try{text=new TextDecoder("utf-8",{fatal:true}).decode(bytes);}catch{fail("INVALID_WORKFLOW");}
+  if(!text.trim())fail("INVALID_WORKFLOW");
+  if(Buffer.byteLength(JSON.stringify(text))>12000)fail("WORKFLOW_TOO_LARGE");
+  return text;
+}
+async function exportWorkflow(args,root){
+  const instance=select(root,args.instance).name;
+  let offset=0,digest=null,text="";
+  for(let page=0;page<17;page++){
+    const r=await call({...args,root,instance,params:{...args.params,offset}});
+    if(r.id!==args.params.id||r.offset!==offset||typeof r.digest!=="string"||!/^[0-9a-f]{64}$/.test(r.digest)||
+        (digest!==null&&digest!==r.digest)||typeof r.text!=="string")fail("INVALID_RESPONSE",4);
+    digest=r.digest;const length=Array.from(r.text).length;
+    if(length>4096||offset+length>65536)fail("INVALID_RESPONSE",4);
+    text+=r.text;
+    if(r.nextOffset===null){
+      if(createHash("sha256").update(text).digest("hex")!==digest)fail("INVALID_RESPONSE",4);
+      try{return JSON.parse(text);}catch{fail("INVALID_RESPONSE",4);}
+    }
+    if(length===0||r.nextOffset!==offset+length)fail("INVALID_RESPONSE",4);
+    offset=r.nextOffset;
+  }
+  fail("INVALID_RESPONSE",4);
 }
 async function draftText(input){
   let bytes=Buffer.alloc(0);
@@ -139,8 +187,8 @@ async function main(argv,{input=process.stdin,out=process.stdout,err=process.std
   try{
     const args=parseArgs(argv);
     if(args.local==="help"){out.write(json?JSON.stringify({help:HELP})+"\n":HELP);return 0;}
-    if(args.stdin)args.params.text=await draftText(input);
-    const result=args.local==="instances"?{instances:discover(root)}:await call({...args,root});
+    if(args.stdin)args.params.text=await (args.stdin==="workflow"?workflowText(input):draftText(input));
+    const result=args.local==="instances"?{instances:discover(root)}:args.exportWorkflow?await exportWorkflow(args,root):await call({...args,root});
     out.write(JSON.stringify(result,null,json?0:2)+"\n");return 0;
   }catch(e){const error=e instanceof CliError?e:new CliError("CLIENT_ERROR",4);
     err.write(json?JSON.stringify({error:{code:error.code}})+"\n":error.code+"\n");return error.exit;}

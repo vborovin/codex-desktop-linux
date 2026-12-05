@@ -39,10 +39,21 @@ function validContext(plan,ctx){
       v.type==="integer"?Number.isSafeInteger(x):typeof x==="boolean";
   });
 }
+function compileDefinitions(definitions){
+  if(!Array.isArray(definitions)||definitions.length>MAX_RULES)fail("INVALID_WORKFLOW_CONFIG");
+  const plans=new Map();
+  for(const text of definitions){const plan=compileWorkflow(text),id=plan.definition.id;
+    if(plans.has(id))fail("WORKFLOW_EXISTS");plans.set(id,{plan,nodes:nodeIndex(plan)});
+  }
+  return plans;
+}
+const definitionTexts=plans=>[...plans.values()].map(({plan})=>JSON.stringify(plan.definition));
+const disabledRule=plan=>({id:plan.definition.id,digest:plan.digest,enabled:false,nextAt:null,eventAfter:0});
 function validate(data,plans,owner){
   const bad=()=>fail("INVALID_WORKFLOW_STORE");
-  if(!exact(data,["cursor","rules","runs"])||!num(data.cursor)||!Array.isArray(data.rules)||
-      data.rules.length!==plans.size||!Array.isArray(data.runs)||data.runs.length>MAX_RUNS)bad();
+  if(!exact(data,["cursor","rules","runs","definitions"])||!num(data.cursor)||!Array.isArray(data.rules)||
+      data.rules.length!==plans.size||!Array.isArray(data.runs)||data.runs.length>MAX_RUNS||
+      !Array.isArray(data.definitions)||JSON.stringify(data.definitions)!==JSON.stringify(definitionTexts(plans)))bad();
   const ruleIds=new Set(),runIds=new Set(),activeIds=new Set();
   for(const r of data.rules){
     if(!exact(r,["id","digest","enabled","nextAt","eventAfter"])||ruleIds.has(r.id)||typeof r.enabled!=="boolean")bad();
@@ -95,12 +106,12 @@ function read(file,owner){
     while(n<b.length){const size=fs.readSync(fd,b,n,b.length-n,null);if(!size)break;n+=size;}
     let x;try{if(n>MAX_BYTES)throw Error();x=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(b.subarray(0,n)));}
     catch{fail("INVALID_WORKFLOW_STORE");}
-    if(!exact(x,["version","owner","data","digest"])||x.version!==1||x.owner!==owner||x.digest!==hash(JSON.stringify(x.data)))fail("INVALID_WORKFLOW_STORE");
-    return x.data;
+    if(!exact(x,["version","owner","data","digest"])||![1,2].includes(x.version)||x.owner!==owner||x.digest!==hash(JSON.stringify(x.data)))fail("INVALID_WORKFLOW_STORE");
+    return x;
   }finally{fs.closeSync(fd);}
 }
 function write(dir,file,owner,data){
-  const text=JSON.stringify({version:1,owner,data,digest:hash(JSON.stringify(data))});
+  const text=JSON.stringify({version:2,owner,data,digest:hash(JSON.stringify(data))});
   if(Buffer.byteLength(text)>MAX_BYTES)fail("WORKFLOW_STORE_FULL");
   const tmp=path.join(dir,".workflow-"+randomUUID());let fd,created=false;
   try{
@@ -114,15 +125,12 @@ function write(dir,file,owner,data){
 // Никаких внешних обработчиков, таймеров, вызовов executor или автоматического arm.
 function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authorize,clock=Date.now}={}){
   if(process.platform!=="linux"||typeof root!=="string"||!path.isAbsolute(root)||!key(principal?.accountId)||!key(principal?.userId)||
-      !Array.isArray(definitions)||definitions.length>MAX_RULES||typeof guard!=="function"||typeof authorize!=="function"||
+      (definitions!==undefined&&(!Array.isArray(definitions)||definitions.length>MAX_RULES))||typeof guard!=="function"||typeof authorize!=="function"||
       !["submit","status","lookupKey","cancel"].every(k=>typeof jobs?.[k]==="function")||typeof bus?.read!=="function")fail("INVALID_WORKFLOW_CONFIG");
   const identity=Object.freeze({accountId:principal.accountId,userId:principal.userId});
   const owner=hash(JSON.stringify([identity.accountId,identity.userId]));
   if(jobs.ownerKey!==owner||bus.ownerKey!==owner)fail("ACCOUNT_MISMATCH");
-  const plans=new Map();
-  for(const text of definitions){const plan=compileWorkflow(text),id=plan.definition.id;
-    if(plans.has(id))fail("WORKFLOW_EXISTS");plans.set(id,{plan,nodes:nodeIndex(plan)});
-  }
+  let plans=compileDefinitions(definitions??[]);
   guard();privateDir(root);const dir=path.join(root,owner);privateDir(dir,true);
   const file=path.join(dir,"workflows.json"),lock=path.join(dir,".workflows.lock");let fd;
   try{fd=fs.openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")fail("WORKFLOW_BUSY");throw e;}
@@ -131,9 +139,9 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
   function operation(fn){usable();if(busy)fail("WORKFLOW_BUSY");busy=true;try{return fn();}finally{busy=false;}}
   function now(){const t=clock();if(!num(t)||t>Number.MAX_SAFE_INTEGER-MAX_WAIT)fail("INVALID_CLOCK");return t;}
   function head(){usable();const p=bus.read(0,1);if(!num(p.head))fail("INVALID_EVENT_PAGE");return p.head;}
-  function commit(next){
-    usable();validate(next,plans,owner);
-    try{write(dir,file,owner,next);data=next;}catch{poisoned=true;armed=false;fail("WORKFLOW_UNAVAILABLE");}
+  function commit(next,nextPlans=plans){
+    usable();validate(next,nextPlans,owner);
+    try{write(dir,file,owner,next);data=next;plans=nextPlans;}catch{poisoned=true;armed=false;fail("WORKFLOW_UNAVAILABLE");}
   }
   function edit(fn){const next=copy(data);fn(next);commit(next);}
   function rule(id,d=data){const r=d.rules.find(x=>x.id===id);if(!r)fail("WORKFLOW_NOT_FOUND");return r;}
@@ -152,15 +160,53 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
   function activeEventRules(d){return d.rules.filter(r=>r.enabled&&plans.get(r.id).plan.definition.trigger.type==="event");}
   try{
     const previous=read(file,owner);
-    const initial=previous??{cursor:head(),rules:[...plans.values()].map(({plan})=>({id:plan.definition.id,digest:plan.digest,
-      enabled:false,nextAt:null,eventAfter:0})),runs:[]};
-    commit(initial);
+    if(!previous){
+      commit({cursor:head(),rules:[...plans.values()].map(({plan})=>disabledRule(plan)),runs:[],definitions:definitionTexts(plans)});
+    }else if(previous.version===1){
+      // Для v1 исходные определения обязательны: их digest сверяет validate.
+      if(definitions===undefined)fail("WORKFLOW_DEFINITIONS_REQUIRED");
+      if(!exact(previous.data,["cursor","rules","runs"]))fail("INVALID_WORKFLOW_STORE");
+      commit({...previous.data,definitions:definitionTexts(plans)});
+    }else{
+      const stored=compileDefinitions(previous.data?.definitions);
+      for(const [id,p] of plans)if(stored.get(id)?.plan.digest!==p.plan.digest)fail("WORKFLOW_DEFINITION_CHANGED");
+      commit(previous.data,stored);
+    }
   }catch(e){fs.closeSync(fd);fs.unlinkSync(lock);throw e;}
 
   function arm(){return operation(()=>{armed=true;});}
   function pause(){return operation(()=>{armed=false;});}
   function requireArmed(){if(!armed)fail("WORKFLOW_PAUSED");}
-  function snapshot(){usable();return {armed,...copy(data)};}
+  function snapshot(){usable();const {cursor,rules,runs}=data;return {armed,cursor,rules:copy(rules),runs:copy(runs)};}
+  function definition(id){
+    usable();rule(id);const p=plans.get(id).plan;
+    return {id,digest:p.digest,definition:copy(p.definition)};
+  }
+  function importDefinition(text,expectedDigest=null){return operation(()=>{
+    if(expectedDigest!==null&&(typeof expectedDigest!=="string"||! /^[0-9a-f]{64}$/.test(expectedDigest)))fail("INVALID_WORKFLOW");
+    const plan=compileWorkflow(text),id=plan.definition.id,old=plans.get(id)?.plan;
+    // Идентичный повтор безопасен, в том числе после потерянного ответа.
+    if(old?.digest===plan.digest)return copy(rule(id));
+    if(old){
+      if(expectedDigest!==old.digest)fail("WORKFLOW_DEFINITION_CHANGED");
+      if(rule(id).enabled||data.runs.some(r=>r.workflowId===id))fail("WORKFLOW_IN_USE");
+    }else{
+      if(expectedDigest!==null)fail("WORKFLOW_NOT_FOUND");
+      if(plans.size>=MAX_RULES)fail("WORKFLOW_STORE_FULL");
+    }
+    const nextPlans=new Map(plans);nextPlans.set(id,{plan,nodes:nodeIndex(plan)});
+    const next=copy(data),r=disabledRule(plan);
+    if(old)next.rules[next.rules.findIndex(x=>x.id===id)]=r;else next.rules.push(r);
+    next.definitions=definitionTexts(nextPlans);commit(next,nextPlans);return copy(r);
+  });}
+  function removeDefinition(id,expectedDigest){return operation(()=>{
+    const r=rule(id);
+    if(expectedDigest!==r.digest)fail("WORKFLOW_DEFINITION_CHANGED");
+    if(r.enabled||data.runs.some(x=>x.workflowId===id))fail("WORKFLOW_IN_USE");
+    const nextPlans=new Map(plans);nextPlans.delete(id);
+    const next=copy(data);next.rules=next.rules.filter(x=>x.id!==id);
+    next.definitions=definitionTexts(nextPlans);commit(next,nextPlans);return {id,removed:true};
+  });}
   function status(id){usable();return copy(run(id));}
   function enable(id,value){return operation(()=>{
     if(typeof value!=="boolean")fail("INVALID_WORKFLOW");
@@ -374,6 +420,6 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
     return {ids,keys};
   }
   function close(){if(closed)return;if(busy)fail("WORKFLOW_BUSY");armed=false;closed=true;fs.closeSync(fd);fs.unlinkSync(lock);}
-  return Object.freeze({ownerKey:owner,arm,pause,enable,start,tick,approve,stop,status,snapshot,retentionReferences,close});
+  return Object.freeze({ownerKey:owner,arm,pause,enable,start,tick,approve,stop,status,snapshot,definition,importDefinition,removeDefinition,retentionReferences,close});
 }
 module.exports={openWorkflowRuntime,MAX_RULES,MAX_RUNS};

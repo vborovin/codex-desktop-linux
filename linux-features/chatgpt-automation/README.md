@@ -304,3 +304,44 @@ workflow-runtime.js связывает модель v2, Event Bus и Job Engine 
 Доверенный владелец определяет допустимые имена и источники на Event Bus; trigger пока не фильтрует конкретный source. Все доступные этому principal события с совпадающими name/tag могут активировать правило. Проверка подписок и гранты относятся к A05b.5/A05b.6.
 
 Проверки: node --test linux-features/chatgpt-automation/workflow-runtime.test.js. Добавлены интеграционные тесты на реальных Job Engine и Event Bus, включая повторное открытие, переменные, ветвления, parallel, подтверждение, сроки, триггеры, потерю ответа submit, retention, отмену, квоты и повреждение снимка. Тесты Node.js и приемка реального Electron пока не выполнены в текущем окружении.
+
+
+## A05b.5 - Workflow Management API и CLI
+
+Добавлен workflow-api.js, опциональный набор обработчиков закрытого диспетчера. Доверенный владелец связывает runtime и guard одного principal. Разрешения раздельны, не выдаются автоматически, не подменяют авторизацию действий Job Engine.
+
+| Scope | Методы |
+| --- | --- |
+| workflow.read | workflow.status, workflow.list, workflow.export, workflow.runs, workflow.run.status |
+| workflow.manage | workflow.import, workflow.remove, workflow.enable |
+| workflow.run | workflow.start, workflow.stop |
+| workflow.approve | workflow.approve |
+
+Чтение возвращает сводку, список определений и запусков, состояния шагов и подписи approval. Контекст переменных и исходное событие не выдаются в статусе запуска. Экспорт определения явно разрешен workflow.read; определения могут содержать идентификаторы чатов и строки пользователя. Логи диспетчера по-прежнему содержат только имя метода и код результата. Право workflow.approve доверяет клиенту принятие решения за владельца, это не доказательство присутствия человека. Не выдавать его автоматическим агентам без отдельного согласия. Штатный UI подтверждения относится к A08. Arm, pause, tick и runNext остаются только доверенными локальными операциями.
+
+workflows.json v2 хранит нормализованные JSON-определения вместе с правилами и запусками. Миграция v1 требует передать исходный массив definitions, совпадающий с digest сохраненных правил/запусков. После миграции при открытии можно опустить definitions; если они переданы, каждый элемент проверяется на совпадение с сохраненным определением, а управляемые определения не удаляются. Это проверка, не автоматический импорт. Для пустого хранилища definitions необязателен. Изменения каталога атомарны с состоянием runtime, ошибка записи блокирует экземпляр. Старая версия не может прочитать v2.
+
+Импорт v2: новое определение создается выключенным, expectedDigest=null. Замена требует digest предыдущего определения, правило выключено и по нему нет ни одного сохраненного запуска. Идентичный повтор возвращает прежнее правило без изменения. Удаление также требует текущего digest и отсутствия истории/включенного правила. Это намеренное ограничение до версионирования истории, не механизм миграции активных сценариев. Для новой редакции используйте другой id. Лимиты runtime 8 определений, 32 запуска и 1 МиБ сохраняются.
+
+Транспорт не расширен: 16 КиБ запрос, 64 КиБ ответ. Импорт через RPC принимает JSON-строку, JSON-кодирование которой занимает не более 12000 байт; внутренний importDefinition поддерживает полный предел модели 64 КиБ. Экспорт разбит на страницы до 4096 Unicode code points с offset/nextOffset/digest. CLI собирает все страницы одного экземпляра, проверяет SHA-256 и выводит JSON определения. Большие определения, превышающие лимит RPC импорта, пока импортируются только доверенным локальным кодом. Нет передачи путей файлов на сервер. CLI использует stdin, не помещает JSON в argv. Примеры:
+
+```fish
+chatgptctl workflow status
+chatgptctl workflow list
+chatgptctl workflow import < workflow.json
+chatgptctl workflow export my-workflow > exported.json
+chatgptctl workflow import OLD_DIGEST < updated.json
+chatgptctl workflow enable event-workflow
+chatgptctl workflow disable event-workflow
+chatgptctl workflow start my-workflow request-001
+chatgptctl workflow runs 0 20
+chatgptctl workflow run-status RUN_ID
+chatgptctl workflow approve RUN_ID STEP_ID
+chatgptctl workflow reject RUN_ID STEP_ID
+chatgptctl workflow stop RUN_ID
+chatgptctl workflow remove my-workflow CURRENT_DIGEST
+```
+
+Команды требуют явно подключенных обработчиков и grants; настоящий Electron adapter еще не подключает workflowHandlers. Драйвер обязан отдельно arm и tick. Управление не добавляет автозапуск, таймер, облачный API или возможность отправлять сообщения. Импорт/экспорт касается только определения, не активных запусков и разрешений.
+
+Проверки: node --test linux-features/chatgpt-automation/workflow-api.test.js. Добавлены тесты постоянного каталога, CAS, миграции, scope, остановки, подтверждения, Unicode-экспорта, закрытой схемы и CLI. В chatgptctl.test.js добавлен сценарий через настоящий Unix socket с многостраничным экспортом. Полный Node.js/Unix socket прогон и приемка Electron в текущем окружении не выполнены.
