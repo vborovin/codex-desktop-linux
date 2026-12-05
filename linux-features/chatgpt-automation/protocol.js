@@ -18,7 +18,8 @@ class BridgeError extends Error {
 const fail = code => { throw new BridgeError(code); };
 const CODES = new Set(["INVALID_REQUEST", "UNSUPPORTED_VERSION", "UNAUTHORIZED", "METHOD_NOT_FOUND",
   "INVALID_PARAMS", "PERMISSION_DENIED", "BUSY", "TIMEOUT", "CANCELLED", "UNAVAILABLE",
-  "RESULT_TOO_LARGE", "INTERNAL_ERROR", "SESSION_CHANGED", "TARGET_CHANGED", "DRAFT_CONFLICT"]);
+  "RESULT_TOO_LARGE", "INTERNAL_ERROR", "SESSION_CHANGED", "TARGET_CHANGED", "DRAFT_CONFLICT",
+  "INVALID_JOB", "JOB_NOT_FOUND", "IDEMPOTENCY_CONFLICT", "JOB_STORE_FULL", "JOB_STORE_UNAVAILABLE"]);
 
 function errorCode(error) {
   return error instanceof BridgeError && CODES.has(error.code) ? error.code : "INTERNAL_ERROR";
@@ -50,6 +51,13 @@ const chat = p => exact(p, ["conversationId"]) && typeof p.conversationId === "s
 const draft = p => exact(p, ["conversationId", "text"]) && chat({conversationId:p.conversationId}) &&
   typeof p.text === "string" && p.text.trim().length > 0 && Buffer.byteLength(p.text) <= 8192;
 
+const jobKey = v => typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v);
+const jobId = p => exact(p,["id"]) && jobKey(p.id);
+const jobSubmit = p => exact(p,["idempotencyKey","method","params"]) && jobKey(p.idempotencyKey) &&
+  (p.method === "app.focus" && empty(p.params) || p.method === "chat.open" && chat(p.params));
+const page = (p, key, max) => exact(p,[key,"limit"]) && Number.isSafeInteger(p[key]) && p[key]>=0 &&
+  Number.isSafeInteger(p.limit) && p.limit>=1 && p.limit<=max;
+
 // Каталог закрыт: нет универсального IPC, eval, URL, shell или отправки сообщения.
 const definitions = Object.freeze({
   "bridge.status": {scope:"bridge.read", validate:empty},
@@ -57,6 +65,12 @@ const definitions = Object.freeze({
   "app.focus": {scope:"ui.navigate", validate:empty},
   "chat.open": {scope:"ui.navigate", validate:chat},
   "chat.draft": {scope:"ui.draft", validate:draft},
+  "job.submit": {scope:"jobs.write", validate:jobSubmit},
+  "job.cancel": {scope:"jobs.write", validate:jobId},
+  "job.status": {scope:"jobs.read", validate:jobId},
+  "job.result": {scope:"jobs.read", validate:jobId},
+  "job.list": {scope:"jobs.read", validate:p=>page(p,"offset",50)},
+  "job.events": {scope:"jobs.read", validate:p=>page(p,"after",100)},
 });
 for (const value of Object.values(definitions)) Object.freeze(value);
 
