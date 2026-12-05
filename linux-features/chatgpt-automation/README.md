@@ -154,3 +154,32 @@ scheduler.js связывает доверенный драйвер и очер�
 Ограничение A03 в 256 заданий с учетом завершенных означает, что длительный scheduler пока может заполнить очередь. До production необходима политика retention с сохранением ключей идемпотентности и связанных активных заданий, неблокирующий worker, единый исполнитель, управление разрешениями и жизненным циклом. A05b: интеграция источников событий, UI/CLI управления, календарные расписания и политика пропущенных событий. Отдельно остается A02b.
 
 Проверки: node --test linux-features/chatgpt-automation/scheduler.test.js. 9 новых тестов: интервалы, цепочки, фильтр и курсор событий, потеря подтверждения, восстановление, отказ записи, unknown, разрешения, проверка аккаунта, таймер. Общий прогон A01/A02a/A03/A04/A05a в отдельном Linux/Node.js 22.16.0 - 47 PASS, 0 FAIL, 0 SKIP. Git blob SHA проверенных исходников сверяются перед публикацией. Официальная сборка и реальные Electron/SDD Mailbox не тестировались.
+
+
+## A06a - LLM Gateway
+
+gateway.js - независимый текстовый OpenAI-совместимый HTTP-шлюз, без Electron и облачной сессии ChatGPT. Только явно включаемый startGateway({enabled:true,models,port,timeoutMs,maxConcurrent}) из доверенного кода. Никаких токенов подписки, скрытых запросов, автоматической регистрации моделей или автозапуска. API OpenAI тарифицируется отдельно. Конфигурация примера (значения model и port необходимо сверить с реальным провайдером):
+
+```js
+const {startGateway}=require("./gateway.js");
+const gateway=await startGateway({
+  enabled:true,
+  port:0,
+  models:[
+    {id:"local-text",provider:"llama.cpp",model:"local-model",port:8080,maxTokens:4096},
+    {id:"cloud-text",provider:"openai",model:"YOUR_API_MODEL",apiKey:process.env.OPENAI_API_KEY,maxTokens:2048}
+  ]
+});
+// Доверенный владелец получает gateway.baseUrl и gateway.token.
+// Завершение: await gateway.close().
+```
+
+Внешние клиенты используют baseUrl как OpenAI base URL и отдельный случайный ключ gateway.token как API key. Ключ возвращается только доверенному вызывающему коду, хранение и выдача клиентам еще не интегрированы. Не печатать токен в логи или argv. HTTP только на 127.0.0.1; точный Host, запрет Origin и Sec-Fetch-Site, нет CORS. Это не защита от произвольного доверенного локального процесса с ключом. Настройка модели и upstream URL недоступна через HTTP: OpenAI только https://api.openai.com/v1/chat/completions, llama.cpp только http://127.0.0.1:PORT/v1/chat/completions. Redirect запрещен. Локальный провайдер должен контролироваться владельцем. Ключи upstream не передаются клиенту и не используются как ключ шлюза. OpenAI получает store=false; это не гарантия отсутствия хранения у провайдера.
+
+GET /v1/models и POST /v1/chat/completions, только текстовые сообщения system/user/assistant, один ответ, stream boolean, max_tokens или max_completion_tokens. Лимит модели обязателен, default min(1024,maxTokens). Локальный адаптер отправляет max_tokens, официальный max_completion_tokens. Разрешены только явно зарегистрированные aliases. Ответ проецируется на поля текстового ChatCompletion/ChatCompletionChunk, не копируются произвольные поля/заголовки, reasoning_content и инструменты. Usage только в обычном ответе, если есть валидные числа. SSE с проверкой UTF-8, finish_reason и [DONE]. Ошибка после начала потока не выдает [DONE], при доступном соединении отправляет error stream_interrupted. Клиент обязан проверять финальное событие; таймаут/разрыв может вернуть неполный текст. AbortSignal при закрытии/таймауте, отсутствие автоматических повторов, ограниченная конкурентность (1 по умолчанию, до 4), 16 соединений, 128 КиБ вход, 2 МиБ тело upstream, таймаут 120 с по умолчанию (до 300 с). Отмена не гарантирует прекращения уже начатой генерации или списания средств у провайдера. Нет учета общего бюджета. Нет записи запросов/ответов на диск в шлюзе.
+
+Это подмножество Chat Completions, а не полная реализация OpenAI API. /v1/responses, tools/function calling, мультимодальность, embeddings, stream_options, параметры temperature и расширения llama.cpp еще не поддерживаются. Для A06b: внешний доверенный запуск и безопасное управление ключами, конфигурация/лимиты расходов, реальная проверка SDK/OpenCode/llama.cpp, интеграция с job engine по отдельным контрактам. Не включать gateway автоматически при запуске Electron.
+
+Контракты: https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create и https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md .
+
+Проверки: node --test linux-features/chatgpt-automation/gateway.test.js. 8 новых тестов, совместный прогон 55/55 PASS, 0 FAIL, 0 SKIP, Linux Node.js 22.16.0. Настоящие локальные HTTP-соединения с синтетическим upstream, ошибки, SSE, отмена и таймауты. Реальные OpenAI API и llama-server не вызывались; официальный провайдер проверен на уровне построения запроса. Подписанная сборка, совместимость с SDK и Electron не подтверждены.
