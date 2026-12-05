@@ -183,3 +183,66 @@ GET /v1/models и POST /v1/chat/completions, только текстовые с�
 Контракты: https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create и https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md .
 
 Проверки: node --test linux-features/chatgpt-automation/gateway.test.js. 8 новых тестов, совместный прогон 55/55 PASS, 0 FAIL, 0 SKIP, Linux Node.js 22.16.0. Настоящие локальные HTTP-соединения с синтетическим upstream, ошибки, SSE, отмена и таймауты. Реальные OpenAI API и llama-server не вызывались; официальный провайдер проверен на уровне построения запроса. Подписанная сборка, совместимость с SDK и Electron не подтверждены.
+
+
+## A05b.1 - Workflow Model v2
+
+A06 отложен по решению владельца. Уже опубликованное экспериментальное ядро gateway сохранено без изменений. Работы продолжаются по A05b.
+
+workflow-model.js компилирует декларативное JSON-определение в неизменяемый нормализованный план. Это модель, статическая проверка и чистые операции над контекстом, а не исполнитель. Scheduler v1, Job Engine, транспорт, CLI и gateway не изменяются. Включение manifest не активирует новый механизм.
+
+Пример определения:
+
+```json
+{
+  "version": 2,
+  "id": "mailbox-router",
+  "trigger": {"type":"event","name":"mailbox.changed","tag":null},
+  "variables": [
+    {"name":"coordChat","type":"string","initial":"CHAT_ID"}
+  ],
+  "steps": [
+    {
+      "id":"route",
+      "type":"if",
+      "condition":{"op":"eq","left":{"event":"tag"},"right":{"literal":"COORD"}},
+      "then":[
+        {"id":"confirm","type":"approval","label":"Открыть чат COORD","timeoutMs":60000},
+        {"id":"open","type":"action","method":"chat.open","params":{"conversationId":{"var":"coordChat"}}}
+      ],
+      "else":[]
+    }
+  ]
+}
+```
+
+Контракт: version=2, id, trigger, variables, steps. Trigger manual, interval (1 минута - 30 суток) или event (имя, необязательная метка; null означает любой tag). Выражения только literal, var, event (name/tag исходного события, доступно для event trigger). Нет интерполяции кода, неявного преобразования типов, eval, шаблонов JS, произвольных полей события, URL или shell. Переменные объявляются заранее, типы string/integer/boolean, начальные значения обязательны. tag может быть null, сравнения eq/ne допускают nullable-string с null или string, порядковые сравнения только целых чисел. Условия and/or/not/eq/ne/lt/lte/gt/gte.
+
+| Тип шага | Дополнительные поля | Семантика будущего runtime |
+| --- | --- | --- |
+| action | method, params | Разрешить параметры, заново авторизовать, поставить задание и дождаться его результата |
+| sequence | steps | Выполнять по очереди |
+| if | condition, then, else | Выбрать одну ветвь |
+| switch | value, cases [{match,steps}], default | Точное совпадение, иначе default |
+| parallel | maxConcurrency, branches | Ограниченное число активных ветвей, не параллельное исполнение UI |
+| set | variable, value | Типизированное присваивание |
+| delay | ms | Ожидание |
+| wait_event | name, tag, timeoutMs | Ожидание нового события после регистрации |
+| approval | label, timeoutMs | Явное подтверждение владельцем, отказ/таймаут останавливает продолжение |
+| stop | - | Завершение запуска |
+
+Каждый шаг имеет уникальный id во всем дереве. В parallel запрещены set и stop, в том числе внутри вложенных ветвей. Начальный event-контекст не меняется последующими ожиданиями. Операции wait_job и notify пока не входят в схему: action предполагает ожидание собственного задания, уведомления требуют отдельного доверенного адаптера. Runtime должен сохранять состояние ожиданий, курсоры, digest версии определения, результаты подтверждений и идентификаторы заданий; неизвестный исход не повторяется автоматически.
+
+API: compileWorkflow(JSON text), migrateV1(JSON text определения правила), initialContext(plan,event), selectBranch(plan,stepId,ctx), resolveAction(plan,stepId,ctx), applyAssignment(plan,stepId,ctx). Digest SHA-256 нормализованного определения, порядок массивов сохраняется. Digest не подпись и не разрешение на выполнение. Контекст проверяется на объявленные типы, событие должно соответствовать trigger. Входные runtime-контексты предоставляет доверенный владелец, а не внешний произвольный JS-объект. resolveAction поддерживает только app.focus и chat.open, проверяет синтаксис conversationId после разрешения переменной, не выполняет действие и не проверяет доступность чата. Runtime обязан проверить principal, guard, scope и право на целевой чат перед enqueue/исполнением. migrateV1 переносит только исходное определение правила, не enabled/nextAt/run, не исполняет и не изменяет существующее хранилище.
+
+Лимиты: 64 КиБ входного JSON, 64 узла, 8 уровней вложенности, 128 узлов условий, 16 переменных, строки до 256 байт, до 4 параллельных ветвей на узел, ожидания от 1 секунды до 30 суток. Без циклов. Неизвестные типы и лишние поля отклоняются. Не добавлены IPC, runtime, таймеры, источники событий или автоматический запуск.
+
+Дальнейшие этапы A05b:
+1. A05b.2 - постоянный Event Bus: источники, стабильные идентификаторы, курсоры, дедупликация, gap и квоты.
+2. A05b.3 - retention: безопасная очистка завершенных заданий с сохранением дедупликации и активных ссылок.
+3. A05b.4 - Workflow Runtime: сохранение хода запуска, ожидания, ветвления, подтверждения и ограниченная конкурентность.
+4. A05b.5 - Management API и CLI, импорт/экспорт, разрешения, запуск/остановка и диагностика.
+5. A05b.6 - адаптеры событий, включая SDD Mailbox, Git и файловую систему.
+6. A05b.7 - календарные расписания и часовые пояса.
+
+Проверки: node --test linux-features/chatgpt-automation/workflow-model.test.js. 9 новых тестов. Совместный локальный прогон всех модулей (включая ранее сохраненный A06) в Linux Node.js 22.16.0: 64 PASS, 0 FAIL, 0 SKIP. Новые файлы сверяются по Git blob SHA до обновления ветки. Подписанная сборка upstream, реальный Electron, CI и фактическое исполнение модели v2 не проверены.
