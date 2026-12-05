@@ -178,6 +178,15 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
     commit(next);
     return {retiredIds:[...selectedIds],remainingCapacity:MAX_RETIRED-next.retired.length};
   }
+  // Внутренний read-only поиск для отмены после потерянного ответа submit.
+  // Никогда не создает задание и не публикуется через RPC.
+  function lookupKey(idempotencyKey){
+    usable();if(!key(idempotencyKey))fail("INVALID_JOB");
+    const j=data.jobs.find(x=>x.key===idempotencyKey);
+    if(j)return copy(j);
+    if(data.retired.some(r=>r.keyHash===hash(idempotencyKey)))fail("JOB_RETIRED");
+    return null;
+  }
   function status(id){usable();return copy(find(id));}
   function list(){usable();return copy(data.jobs);}
   function events(after=0){
@@ -216,6 +225,6 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
       try{await active;}finally{closed=true;fs.closeSync(lockFd);fs.unlinkSync(lock);}
     })();return closePromise;
   }
-  return Object.freeze({ownerKey:owner,submit,status,list,events,cancel,runNext,archiveCompleted,close});
+  return Object.freeze({ownerKey:owner,submit,status,lookupKey,list,events,cancel,runNext,archiveCompleted,close});
 }
 module.exports={openJobs,JobError,MAX_JOBS,MAX_EVENTS,MAX_RETIRED};
