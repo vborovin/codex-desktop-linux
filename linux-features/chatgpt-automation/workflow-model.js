@@ -29,8 +29,9 @@ function parse(text){
 function trigger(v){
   if(exact(v,["type"])&&v.type==="manual")return {type:"manual"};
   if(exact(v,["type","everyMs"])&&v.type==="interval"&&ms(v.everyMs,60000))return {type:"interval",everyMs:v.everyMs};
-  if(exact(v,["type","name","tag"])&&v.type==="event"&&eventName(v.name)&&(v.tag===null||key(v.tag)))
-    return {type:"event",name:v.name,tag:v.tag};
+  if((exact(v,["type","name","tag"])||exact(v,["type","name","tag","source"])&&key(v.source))&&
+      v.type==="event"&&eventName(v.name)&&(v.tag===null||key(v.tag)))
+    return {type:"event",name:v.name,tag:v.tag,...(own(v,"source")?{source:v.source}:{})};
   fail();
 }
 function compatible(a,b){return a===b||a==="nullable-string"&&["string","null"].includes(b)||b==="nullable-string"&&["string","null"].includes(a);}
@@ -47,7 +48,7 @@ function compileWorkflow(text){
   function expr(v){
     if(exact(v,["literal"]))return [{literal:v.literal},scalarType(v.literal)];
     if(exact(v,["var"])&&types.has(v.var))return [{var:v.var},types.get(v.var)];
-    if(exact(v,["event"])&&start.type==="event"&&["name","tag"].includes(v.event))
+    if(exact(v,["event"])&&start.type==="event"&&(["name","tag"].includes(v.event)||v.event==="source"&&own(start,"source")))
       return [{event:v.event},v.event==="name"?"string":"nullable-string"];
     fail();
   }
@@ -104,8 +105,10 @@ function compileWorkflow(text){
         case "delay":
           if(!exact(v,["id","type","ms"])||!ms(v.ms,1000))fail();node.ms=v.ms;break;
         case "wait_event":
-          if(!exact(v,["id","type","name","tag","timeoutMs"])||!eventName(v.name)||!(v.tag===null||key(v.tag))||!ms(v.timeoutMs,1000))fail();
-          Object.assign(node,{name:v.name,tag:v.tag,timeoutMs:v.timeoutMs});break;
+          if(!(exact(v,["id","type","name","tag","timeoutMs"])||
+              exact(v,["id","type","name","tag","timeoutMs","source"])&&key(v.source))||
+              !eventName(v.name)||!(v.tag===null||key(v.tag))||!ms(v.timeoutMs,1000))fail();
+          Object.assign(node,{name:v.name,tag:v.tag,timeoutMs:v.timeoutMs,...(own(v,"source")?{source:v.source}:{})});break;
         case "approval":
           if(!exact(v,["id","type","label","timeoutMs"])||scalarType(v.label)!=="string"||!v.label.trim()||!ms(v.timeoutMs,1000))fail();
           Object.assign(node,{label:v.label,timeoutMs:v.timeoutMs});break;
@@ -137,9 +140,11 @@ function info(plan){const i=plans.get(plan);if(!i)fail("INVALID_PLAN");return i;
 function eventContext(plan,event){
   const t=plan.definition.trigger;
   if(t.type!=="event"){if(event!==null)fail("INVALID_CONTEXT");return null;}
-  if(!exact(event,["seq","name","tag"])||!Number.isSafeInteger(event.seq)||event.seq<1||event.name!==t.name||
-      !(event.tag===null||key(event.tag))||(t.tag!==null&&event.tag!==t.tag))fail("INVALID_CONTEXT");
-  return {seq:event.seq,name:event.name,tag:event.tag};
+  if(!exact(event,own(t,"source")?["seq","name","tag","source"]:["seq","name","tag"])||
+      !Number.isSafeInteger(event.seq)||event.seq<1||event.name!==t.name||
+      !(event.tag===null||key(event.tag))||(t.tag!==null&&event.tag!==t.tag)||
+      (own(t,"source")&&event.source!==t.source))fail("INVALID_CONTEXT");
+  return {seq:event.seq,name:event.name,tag:event.tag,...(own(t,"source")?{source:event.source}:{})};
 }
 function initialContext(plan,event=null){
   info(plan);return freeze({variables:Object.fromEntries(plan.definition.variables.map(v=>[v.name,v.initial])),event:eventContext(plan,event)});

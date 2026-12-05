@@ -237,8 +237,9 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
         if(e.seq!==d.cursor+1)fail("EVENT_GAP");d.cursor=e.seq;
         for(const r of activeEventRules(d)){
           const p=plans.get(r.id).plan,t=p.definition.trigger;
-          if(e.seq<=r.eventAfter||e.name!==t.name||(t.tag!==null&&e.tag!==t.tag)||hasActive(d,r.id))continue;
-          addRun(d,p,e.seq,{seq:e.seq,name:e.name,tag:e.tag});
+          if(e.seq<=r.eventAfter||e.name!==t.name||(t.tag!==null&&e.tag!==t.tag)||
+            (t.source!==undefined&&e.source!==t.source)||hasActive(d,r.id))continue;
+          addRun(d,p,e.seq,{seq:e.seq,name:e.name,tag:e.tag,...(t.source!==undefined?{source:e.source}:{})});
         }
       }
       if(d.cursor!==page.cursor)fail("INVALID_EVENT_PAGE");
@@ -335,7 +336,8 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
         if(now()>=s.deadline){beginStop(id,"failed","EVENT_TIMEOUT");return false;}
         const page=bus.read(s.cursor,64);
         if(page.gap){beginStop(id,"failed","EVENT_GAP");return false;}
-        const found=page.events.find(e=>e.name===n.name&&(n.tag===null||e.tag===n.tag));
+        const found=page.events.find(e=>e.name===n.name&&(n.tag===null||e.tag===n.tag)&&
+          (n.source===undefined||e.source===n.source));
         if(found){done(id,n,{cursor:found.seq});return true;}
         if(page.cursor!==s.cursor)stepEdit(id,n.id,x=>{x.cursor=page.cursor;});
         return false;
