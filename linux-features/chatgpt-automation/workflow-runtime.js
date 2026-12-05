@@ -3,6 +3,7 @@
 const fs=require("node:fs"),path=require("node:path");
 const {createHash,randomUUID}=require("node:crypto");
 const {compileWorkflow,initialContext,selectBranch,resolveAction,applyAssignment}=require("./workflow-model.js");
+const {isCalendarSlot,nextCalendarSlot,calendarDue}=require("./calendar.js");
 
 const MAX_RULES=8,MAX_RUNS=32,MAX_BYTES=1024*1024,MAX_WAIT=30*86400000;
 const KEY=/^[A-Za-z0-9_-]{1,128}$/;
@@ -60,7 +61,8 @@ function validate(data,plans,owner){
     const p=plans.get(r.id);if(!p||r.digest!==p.plan.digest)fail("WORKFLOW_DEFINITION_CHANGED");
     const type=p.plan.definition.trigger.type;
     if(type==="manual"&&r.enabled)bad();
-    if(type==="interval"&&r.enabled?!num(r.nextAt):r.nextAt!==null)bad();
+    if((type==="interval"||type==="calendar")&&r.enabled?
+        (type==="calendar"?!isCalendarSlot(r.nextAt):!num(r.nextAt)):r.nextAt!==null)bad();
     if(type==="event"? !num(r.eventAfter):r.eventAfter!==0)bad();
     ruleIds.add(r.id);
   }
@@ -71,7 +73,7 @@ function validate(data,plans,owner){
         (r.state==="active"||r.state==="succeeded"?r.reason!==null:!reasons.has(r.reason)))bad();
     const p=plans.get(r.workflowId);if(!p||r.digest!==p.plan.digest)fail("WORKFLOW_DEFINITION_CHANGED");
     const type=p.plan.definition.trigger.type;
-    if((type==="manual"?!key(r.slot):!num(r.slot))||r.id!==runId(owner,p.plan,r.slot)||!validContext(p.plan,r.context)||
+    if((type==="manual"?!key(r.slot):type==="calendar"?!isCalendarSlot(r.slot):!num(r.slot))||r.id!==runId(owner,p.plan,r.slot)||!validContext(p.plan,r.context)||
         (type==="event"&&r.context.event.seq!==r.slot)||!Array.isArray(r.steps)||r.steps.length>p.plan.nodeCount)bad();
     if(live(r)){if(activeIds.has(r.workflowId))bad();activeIds.add(r.workflowId);}
     runIds.add(r.id);const ids=new Set();
@@ -213,9 +215,16 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
     const r=rule(id),p=plans.get(id).plan,t=p.definition.trigger;
     if(t.type==="manual")fail("INVALID_TRIGGER");if(r.enabled===value)return copy(r);
     const after=value&&t.type==="event"?head():0;
+    let nextAt=null;
+    if(value&&t.type==="interval")nextAt=now()+t.everyMs;
+    if(value&&t.type==="calendar"){
+      // При откате часов повторное включение не создает уже сохраненный слот.
+      const last=data.runs.filter(x=>x.workflowId===id).map(x=>x.slot);
+      nextAt=nextCalendarSlot(t,Math.max(now(),...last));
+    }
     edit(d=>{const x=rule(id,d);
       if(value&&t.type==="event"&&!activeEventRules(d).length)d.cursor=after;
-      x.enabled=value;x.eventAfter=after;x.nextAt=value&&t.type==="interval"?now()+t.everyMs:null;
+      x.enabled=value;x.eventAfter=after;x.nextAt=nextAt;
     });return copy(rule(id));
   });}
   function start(id,requestId){return operation(()=>{
@@ -245,15 +254,20 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
       if(d.cursor!==page.cursor)fail("INVALID_EVENT_PAGE");
     });
   }
-  function triggerIntervals(){
+  function triggerSchedules(){
     const t=now();
     if(!data.rules.some(r=>r.enabled&&r.nextAt!==null&&r.nextAt<=t))return;
     edit(d=>{
       for(const r of d.rules){
         if(!r.enabled||r.nextAt===null||r.nextAt>t)continue;
-        const p=plans.get(r.id).plan,every=p.definition.trigger.everyMs;
-        const slot=r.nextAt+Math.floor((t-r.nextAt)/every)*every;r.nextAt=slot+every;
-        if(!hasActive(d,r.id))addRun(d,p,slot,null);
+        const p=plans.get(r.id).plan,trigger=p.definition.trigger;
+        let slot;
+        if(trigger.type==="calendar"){
+          const due=calendarDue(trigger,r.nextAt,t);slot=due.slot;r.nextAt=due.nextAt;
+        }else{
+          const every=trigger.everyMs;slot=r.nextAt+Math.floor((t-r.nextAt)/every)*every;r.nextAt=slot+every;
+        }
+        if(slot!==null&&!hasActive(d,r.id))addRun(d,p,slot,null);
       }
     });
   }
@@ -403,7 +417,7 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
   function tick(){return operation(()=>{
     requireArmed();const blocked=[];
     for(const r of data.runs.filter(r=>r.state==="stopping"))drain(r.id,blocked);
-    triggerEvents();triggerIntervals();
+    triggerEvents();triggerSchedules();
     for(const id of data.runs.filter(r=>r.state==="active").map(r=>r.id)){
       usable();const p=planFor(run(id));
       if(advanceList(id,p.definition.steps,blocked))editRun(id,r=>{r.state="succeeded";});

@@ -1,5 +1,6 @@
 "use strict";
 const {createHash}=require("node:crypto");
+const {normalizeCalendar}=require("./calendar.js");
 const MAX_BYTES=64*1024,MAX_NODES=64,MAX_DEPTH=8,MAX_CONDITIONS=128,MAX_VARIABLES=16;
 const MAX_WAIT=30*86400000;
 const KEY=/^[A-Za-z0-9_-]{1,128}$/,STEP=/^[A-Za-z0-9_-]{1,64}$/,VAR=/^[A-Za-z][A-Za-z0-9_]{0,31}$/;
@@ -27,6 +28,7 @@ function parse(text){
   try{return JSON.parse(text);}catch{fail();}
 }
 function trigger(v){
+  if(v?.type==="calendar")return normalizeCalendar(v);
   if(exact(v,["type"])&&v.type==="manual")return {type:"manual"};
   if(exact(v,["type","everyMs"])&&v.type==="interval"&&ms(v.everyMs,60000))return {type:"interval",everyMs:v.everyMs};
   if((exact(v,["type","name","tag"])||exact(v,["type","name","tag","source"])&&key(v.source))&&
