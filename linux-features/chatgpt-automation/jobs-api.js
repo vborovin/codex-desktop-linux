@@ -1,7 +1,7 @@
 "use strict";
 const {BridgeError}=require("./protocol.js");
 const {JobError}=require("./jobs.js");
-const codes=new Set(["INVALID_JOB","JOB_NOT_FOUND","IDEMPOTENCY_CONFLICT","JOB_STORE_FULL",
+const codes=new Set(["INVALID_JOB","JOB_NOT_FOUND","JOB_RETIRED","IDEMPOTENCY_CONFLICT","JOB_STORE_FULL",
   "JOB_STORE_UNAVAILABLE","PERMISSION_DENIED","BUSY"]);
 const view=j=>({id:j.id,method:j.method,params:j.params,state:j.state,createdAt:j.createdAt,
   updatedAt:j.updatedAt,cancelRequested:j.cancelRequested,error:j.error});

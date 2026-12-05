@@ -89,6 +89,13 @@ function openScheduler({root,principal,jobs,guard,authorize,clock=Date.now}={}){
     if(value&&!r.steps.every(permitted))fail("PERMISSION_DENIED");
     return edit(id,x=>{x.enabled=value;if(!value&&x.run)finish(x,"stopped");if(value&&x.trigger.type==="interval")x.nextAt=now()+x.trigger.everyMs;});}
   function snapshot(){usable();return {armed,...copy(data)};}
+  function runKey(r){return "sched-"+hash(JSON.stringify([owner,r.id,r.trigger.type,r.run.slot,r.run.step]));}
+  // Включает ключ до сохранения jobId: потерянный ответ submit не освобождает ссылку.
+  function retentionReferences(){
+    usable();const ids=[],keys=[];
+    for(const r of data.rules)if(r.run){if(r.run.jobId!==null)ids.push(r.run.jobId);keys.push(runKey(r));}
+    return {ids,keys};
+  }
   function arm(){usable();armed=true;}
   function pause(){armed=false;if(timer!==null){clearInterval(timer);timer=null;}}
   function tick(batch=[]){
@@ -109,10 +116,10 @@ function openScheduler({root,principal,jobs,guard,authorize,clock=Date.now}={}){
     for(const id of data.rules.map(r=>r.id)){
       usable();if(!armed)break;const r=find(id);if(!r.enabled||!r.run)continue;
       const run=r.run,c=r.steps[run.step];if(!permitted(c)){blocked.push({id,code:"PERMISSION_DENIED"});continue;}
-      const idem="sched-"+hash(JSON.stringify([owner,id,r.trigger.type,run.slot,run.step]));
+      const idem=runKey(r);
       let j;
       try{usable();j=run.jobId===null?jobs.submit({idempotencyKey:idem,...copy(c)}):jobs.status(run.jobId);}
-      catch(e){blocked.push({id,code:["JOB_STORE_FULL","PERMISSION_DENIED","JOB_STORE_UNAVAILABLE","JOB_NOT_FOUND","IDEMPOTENCY_CONFLICT"].includes(e?.code)?e.code:"JOB_UNAVAILABLE"});continue;}
+      catch(e){blocked.push({id,code:["JOB_STORE_FULL","PERMISSION_DENIED","JOB_STORE_UNAVAILABLE","JOB_NOT_FOUND","JOB_RETIRED","IDEMPOTENCY_CONFLICT"].includes(e?.code)?e.code:"JOB_UNAVAILABLE"});continue;}
       if(!key(j?.id)||j.key!==idem||j.method!==c.method||JSON.stringify(j.params)!==JSON.stringify(c.params)||(run.jobId!==null&&j.id!==run.jobId))fail("JOB_MISMATCH");
       if(j.state==="queued"||j.state==="running"){if(run.jobId===null)edit(id,x=>{x.run.jobId=j.id;});continue;}
       if(!terminals.has(j.state)||j.state==="stopped")fail("JOB_MISMATCH");
@@ -125,6 +132,6 @@ function openScheduler({root,principal,jobs,guard,authorize,clock=Date.now}={}){
     if(!num(ms)||ms<1000||ms>60000||typeof onError!=="function")fail("INVALID_INTERVAL");
     timer=setInterval(()=>{try{tick();}catch(e){pause();try{Promise.resolve(onError(e?.code==="EVENT_GAP"?"EVENT_GAP":"SCHEDULER_STOPPED")).catch(()=>{});}catch{}}},ms);timer.unref?.();}
   function close(){if(closed)return;pause();closed=true;fs.closeSync(fd);fs.unlinkSync(lock);}
-  return Object.freeze({add,enable,snapshot,arm,pause,tick,startPolling,close});
+  return Object.freeze({add,enable,snapshot,retentionReferences,arm,pause,tick,startPolling,close});
 }
 module.exports={openScheduler,MAX_RULES,MAX_STEPS,MIN_INTERVAL};
