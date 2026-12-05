@@ -72,6 +72,7 @@ const workflowExport = p => exact(p,["id","offset","limit"]) && jobKey(p.id) &&
 const definitions = Object.freeze({
   "bridge.status": {scope:"bridge.read", validate:empty},
   "bridge.capabilities": {scope:"bridge.read", validate:empty},
+  "automation.status": {scope:"bridge.read", validate:empty},
   "app.focus": {scope:"ui.navigate", validate:empty},
   "chat.open": {scope:"ui.navigate", validate:chat},
   "chat.draft": {scope:"ui.draft", validate:draft},

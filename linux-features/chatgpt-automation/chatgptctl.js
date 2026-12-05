@@ -94,6 +94,7 @@ async function call({root=process.env.XDG_RUNTIME_DIR,instance,method,params,tim
 }
 const HELP=`chatgptctl [--json] [--instance NAME] [--timeout MS] COMMAND
   instances | status | capabilities | focus
+  automation status
   chat open ID | chat draft ID (текст через stdin)
   jobs submit KEY focus | jobs submit KEY open ID
   jobs status ID | jobs result ID | jobs cancel ID
@@ -121,6 +122,7 @@ function parseArgs(argv){
   if(a.length===1){const methods={status:"bridge.status",capabilities:"bridge.capabilities",focus:"app.focus"};
     if(Object.hasOwn(methods,group))return cmd(methods[group]);
     if(group==="instances"||group==="help")return {...opts,local:group};}
+  if(group==="automation"&&sub==="status"&&!rest.length)return cmd("automation.status");
   if(group==="chat"&&rest.length===1){if(sub==="open")return cmd("chat.open",{conversationId:valid(rest[0])});
     if(sub==="draft")return {...cmd("chat.draft",{conversationId:valid(rest[0])}),stdin:true};}
   if(group==="jobs"){
