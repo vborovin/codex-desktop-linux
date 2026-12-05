@@ -18,7 +18,7 @@ class BridgeError extends Error {
 const fail = code => { throw new BridgeError(code); };
 const CODES = new Set(["INVALID_REQUEST", "UNSUPPORTED_VERSION", "UNAUTHORIZED", "METHOD_NOT_FOUND",
   "INVALID_PARAMS", "PERMISSION_DENIED", "BUSY", "TIMEOUT", "CANCELLED", "UNAVAILABLE",
-  "RESULT_TOO_LARGE", "INTERNAL_ERROR"]);
+  "RESULT_TOO_LARGE", "INTERNAL_ERROR", "SESSION_CHANGED", "TARGET_CHANGED", "DRAFT_CONFLICT"]);
 
 function errorCode(error) {
   return error instanceof BridgeError && CODES.has(error.code) ? error.code : "INTERNAL_ERROR";
