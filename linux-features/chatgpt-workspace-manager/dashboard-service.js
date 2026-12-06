@@ -6,7 +6,7 @@ const m=require("../chatgpt-local-history/archive-model.js");
 const CHANNEL="community:workspace-v1",ORIGIN="https://community-workspace.invalid",MAX_REQUEST=16384;
 const CSP="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; frame-ancestors 'none'";
 const actions=new Set(["organization","page","detail","instructions","import","folderCreate","folderUpdate","folderRemove","projectLink",
-  "chatRegister","chatSettings","threadCreate","threadUpdate","seen","override","preview","policyGet","policySet","reclassify","continuationView","continuationTarget","capsuleDetail","capsuleSave","capsuleDiscard","continuationLink"]);
+  "chatRegister","chatSettings","threadCreate","threadUpdate","seen","override","preview","policyGet","policySet","reclassify","continuationView","continuationTarget","capsuleDetail","capsuleSave","capsuleDiscard","continuationLink","autoView","autoConfig","autoPause","autoStop","autoReconcile"]);
 const errors=new Set(["SESSION_CHANGED","UNTRUSTED_WINDOW","AUTH_UNAVAILABLE","BUSY","CANCELLED","WORKSPACE_BUSY",
   "INVALID_INDEX","UNSAFE_DIRECTORY","UNSAFE_FILE","INVALID_WORKSPACE","WORKSPACE_UNAVAILABLE","INVALID_OPERATION","INVALID_PARAMS"]);
 const safe=e=>errors.has(e?.code)?e.code:"WORKSPACE_UNAVAILABLE";

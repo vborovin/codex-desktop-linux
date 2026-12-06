@@ -14,7 +14,7 @@ function bundle(names,entry){
   return "(function(nativeRequire){const factories={"+modules+"},cache=new Map();function load(name){if(!Object.hasOwn(factories,name))throw Error('Missing bundled module');if(cache.has(name))return cache.get(name).exports;const m={exports:{}};cache.set(name,m);factories[name](m,m.exports,request=>{if(request.startsWith('node:'))return nativeRequire(request);if(request.startsWith('../chatgpt-local-history/'))return load(request);if(request.startsWith('./'))return load((name.startsWith('../chatgpt-local-history/')?'../chatgpt-local-history/':'')+request.slice(2));throw Error('Unsupported module');});return m.exports;}return load("+JSON.stringify(entry)+");})(require)";
 }
 const shared=["../chatgpt-local-history/archive-model.js","../chatgpt-local-history/archive-store.js","status-catalog.js","work-status.js","conversation-state.js",
-  "archive-reader.js","workspace-policy.js","continuation.js","workspace-events.js","workspace-model.js","workspace-store.js","workspace-import.js","dashboard-controller.js","dashboard-worker.js"];
+  "archive-reader.js","workspace-policy.js","continuation.js","workspace-events.js","auto-policy.js","workspace-model.js","workspace-store.js","workspace-import.js","dashboard-controller.js","dashboard-worker.js"];
 function workerSource(){return "const {parentPort,workerData}=require('node:worker_threads');"+bundle(shared,"dashboard-worker.js")+".workerMain({parentPort,workerData});";}
 function applyMain(source){
   if(source.includes(MAIN)){if(count(source,MAIN)!==1||count(source,JSON.stringify(CHANNEL))!==2||!source.includes(".createDashboardService("))throw Error("Workspace: partial main patch");return source;}

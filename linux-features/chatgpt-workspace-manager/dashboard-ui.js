@@ -9,7 +9,7 @@ function dashboardScript(invoke){
   const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n;};
   const group=(cls,...nodes)=>{const n=el("div",undefined,cls);n.append(...nodes.filter(Boolean));return n;};
   const row=(...n)=>group("row",...n);
-  const state={org:null,page:null,detail:null,preview:null,instructions:null,policy:null,continuation:null,busy:false,closed:false,stopImport:false,
+  const state={org:null,page:null,detail:null,preview:null,instructions:null,policy:null,continuation:null,automation:null,busy:false,closed:false,stopImport:false,
     imported:{offset:0,revision:null,done:false,read:0,skipped:0,errors:0},
     filter:{offset:0,limit:50,revision:null,folderId:null,allFolders:true,includeHidden:false,status:null,unreadOnly:false,search:"",projectId:null,allProjects:true,sort:"priority",subfolders:true}};
   const labels={total:"Всего",generating:"Генерация",continue:"Можно продолжать",attention:"Нужно внимание",waiting:"Ожидание",completed:"Завершено",unknown:"Не определено",unread:"Непрочитано",
@@ -22,7 +22,7 @@ function dashboardScript(invoke){
   function field(text,n){const l=el("label",text);l.append(n);return l;}
   function check(text,v,fn){const n=el("label",undefined,"check"),i=el("input");i.type="checkbox";i.checked=v;i.onchange=()=>fn(i.checked);n.append(i,document.createTextNode(text));return n;}
   const dt=v=>v?new Date(v).toLocaleString("ru-RU"):"Нет наблюдения";
-  function resetDetail(){state.detail=null;state.preview=null;state.instructions=null;state.policy=null;state.continuation=null;}
+  function resetDetail(){state.detail=null;state.preview=null;state.instructions=null;state.policy=null;state.continuation=null;state.automation=null;}
   function resetPage(){state.filter.offset=0;state.filter.revision=null;resetDetail();}
   async function rpc(action,p={}){const r=await invoke(action,p);if(state.closed)throw Error("SESSION_CHANGED");if(!r?.ok)throw Error(r?.code??"WORKSPACE_UNAVAILABLE");return r.result;}
   function clear(){state.closed=true;state.org=null;state.page=null;resetDetail();
@@ -126,7 +126,8 @@ function dashboardScript(invoke){
   function textBox(text){const n=el("textarea");n.value=text;n.readOnly=true;
     return group("stack",n,btn("Копировать",async()=>{if(state.closed||state.busy)return;try{await navigator.clipboard.writeText(text);$("notice").textContent="Скопировано.";}catch{n.focus();n.select();$("notice").textContent="Текст выделен. Нажмите Ctrl+C.";}}));}
   function detail(){
-    const box=$("detail"),d=state.detail;box.replaceChildren();box.hidden=!d&&!state.instructions&&!state.policy&&!state.continuation;
+    const box=$("detail"),d=state.detail;box.replaceChildren();box.hidden=!d&&!state.instructions&&!state.policy&&!state.continuation&&!state.automation;
+    if(state.automation){renderAuto(box);return;}
     if(state.continuation){renderContinuation(box);return;}
     if(state.policy){renderPolicy(box);return;}
     if(state.instructions){box.append(el("h2","Инструкции WSP"),textBox(state.instructions),btn("Закрыть",()=>{resetDetail();render();}));return;}
@@ -144,7 +145,7 @@ function dashboardScript(invoke){
     const chatEdit=()=>{const v=select([["normal","Активный"],["inactive","Неактивный"],["hidden","Скрытый"]],c.visibility),pin=select([["1","Да"],["0","Нет"]],c.pinned?"1":"0"),parent=folderSelect(c.folderId);
       dialog("Локальная видимость",[field("Видимость",v),field("Закрепить",pin),...(!t?[field("Папка",parent)]:[])],
         ()=>({...base,visibility:v.value,pinned:pin.value==="1",folderId:t?null:parent.value||null}),p=>mutate("chatSettings",p));};
-    box.append(row(btn(t?"Настройки потока":"Создать поток",threadEdit),btn("Видимость",chatEdit),t?btn("Статусы и шаблоны",()=>run(()=>openPolicy("thread",t.id))):null,t?btn("Поколения и перенос",()=>run(()=>openContinuation(t.id))):null));
+    box.append(row(btn(t?"Настройки потока":"Создать поток",threadEdit),btn("Видимость",chatEdit),t?btn("Статусы и шаблоны",()=>run(()=>openPolicy("thread",t.id))):null,t?btn("Поколения и перенос",()=>run(()=>openContinuation(t.id))):null,t?btn("Автопродолжение",()=>run(()=>openAuto(t.id))):null));
     if(a){const s=select([["","Статус модели"],...d.effectivePolicy.statuses.map(x=>[x.id,x.label])],c.override?.status??"");
       box.append(field("Ручной статус",s),btn("Сохранить статус",()=>run(()=>mutate("override",{...base,answerKey:a.key,status:s.value||null}))),
         btn("Отметить прочитанным",()=>run(()=>mutate("seen",{...base,answerKey:a.key})),a.key===c.lastSeenAnswerKey));}
@@ -152,6 +153,33 @@ function dashboardScript(invoke){
     if(state.preview){const v=state.preview;box.append(group("section",el("strong",v.label),el("p",v.warning,"muted"),
       v.requiresDecision?el("p","Нужно явное решение пользователя.","muted"):null,v.template?textBox(v.template):el("small",v.kind==="prepare_continuation"?"Открой мастер переноса рабочего потока.":"Открой актуальный чат."),
       v.url?textBox(v.url):el("small","Маршрут проектного чата не подтвержден. Используй ID чата."),v.kind==="prepare_continuation"&&t?btn("Подготовить перенос",()=>run(()=>openContinuation(t.id))):null));}
+  }
+  async function openAuto(threadId){
+    resetDetail();state.automation={threadId,v:await rpc("autoView",{threadId})};
+  }
+  function renderAuto(box){
+    const {threadId,v}=state.automation,c={...v.config};
+    box.append(el("h2","Автопродолжение"),btn("Закрыть",()=>{resetDetail();render();}),
+      el("p","Настройки будущего режима. Живой адаптер отсутствует, сообщения не отправляются.","muted"),
+      el("p",v.paused?"Глобальная пауза включена":"Глобальная пауза снята (не запуск)"),
+      btn("Остановить все цепочки",()=>run(()=>mutate("autoPause",{revision:v.revision,paused:true}))),
+      btn("Остановить этот поток",()=>run(()=>mutate("autoStop",{revision:v.revision,threadId}))),
+      btn("Снять глобальную паузу в настройках",()=>dialog("Снять паузу",
+        [el("p","Это только локальная настройка. Она не запускает сеанс и не разрешает отправку.")],
+        ()=>({revision:v.revision,paused:false}),p=>mutate("autoPause",p)),!v.paused),
+      check("Подготовить поток к автопродолжению",c.enabled,x=>c.enabled=x));
+    for(const [k,l,min,max,step] of [["maxChain","Последовательных действий",1,5,1],["intervalMs","Интервал (мс)",30000,3600000,1000],
+       ["hourly","Действий за час",1,10,1],["durationMs","Длительность сеанса (мс)",60000,86400000,60000]]){
+      const n=input(String(c[k]));n.type="number";n.min=min;n.max=max;n.step=step;n.oninput=()=>c[k]=Number(n.value);box.append(field(l,n));
+    }
+    box.append(el("small","Наследуемый запрет: "+(v.inherited.disabled?"да":"нет")+". Лимит: "+v.inherited.maxContinuations),
+      btn("Сохранить настройки",()=>run(()=>mutate("autoConfig",{revision:v.revision,threadId,config:c}))),
+      el("h3","Журнал намерений"),el("small","Всего записей аккаунта: "+v.journalCount),
+      el("small",v.lastRun?"Последний проверочный сеанс: "+v.lastRun.state+" / "+(v.lastRun.reason??"нет причины"):"Проверочные сеансы отсутствуют"));
+    for(const i of v.history)box.append(group("section",el("strong",i.state),el("small",dt(new Date(i.at).toISOString())),el("small","Ответ: "+i.answerKey)));
+    for(const i of v.unresolved)box.append(btn("Закрыть неопределенное намерение",()=>dialog("Ручная сверка",
+      [el("p","Проверь запись. Закрытие не повторяет действие и не подтверждает отправку.")],
+      ()=>({revision:v.revision,id:i.id,confirmed:true}),p=>mutate("autoReconcile",p))));
   }
   async function openContinuation(threadId){
     resetDetail();const v=await rpc("continuationView",{threadId});

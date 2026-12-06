@@ -18,7 +18,7 @@ function fixture(){
   let s=w.initial(owner),revoked=false,seq=0;
   const store={page:p=>w.page(s,p),detail:(kind,id)=>w.detail(s,kind,id),
     organization:()=>({revision:s.revision,folders:s.folders,projects:s.projects,statuses:w.statusOptions(s)}),
-    settings:(scope,id)=>w.settings(s,scope,id),
+    settings:(scope,id)=>w.settings(s,scope,id),autoView:id=>w.autoView(s,id),
     continuationView:id=>w.continuationView(s,id),continuationTarget:(id,chat)=>w.continuationTarget(s,id,chat),capsuleDetail:(tid,id)=>w.capsuleDetail(s,tid,id),
     metadata:()=>({revision:s.revision,counts:{chats:s.chats.length}}),
     transact:({revision,commands})=>{s=w.apply(s,owner,commands,revision);return {revision:s.revision};}};
@@ -119,4 +119,13 @@ test("W06 controller: сохранение, preview, подтверждение,
   assert.equal(f.call("continuationView",{threadId:tid}).result.generations.length,2);
   assert.equal(f.call("capsuleDetail",{threadId:tid,id:draft.draft.id}).result.capsule.state,"linked");
   assert.equal(f.call("createChat",{}).code,"INVALID_COMMAND");
+});
+
+test("W08 dashboard: настройки и пауза доступны, arm/finish/send недоступны",()=>{
+ const f=fixture();f.tx(ingest(projection("chat")));assert.equal(f.call("threadCreate",{revision:1,title:"CORE",folderId:null,conversationRef:key("chat"),conversationRevision:0}).ok,true);
+ const id="id-1",v=f.call("autoView",{threadId:id}).result;assert.equal(v.paused,true);assert.equal(v.liveAvailable,false);
+ assert.equal(f.call("autoConfig",{revision:v.revision,threadId:id,config:{...v.config,enabled:true}}).ok,true);
+ assert.equal(f.call("autoPause",{revision:v.revision,paused:false}).code,"REVISION_CONFLICT");
+ assert.equal(f.call("autoView",{threadId:id}).result.config.enabled,true);
+ for(const a of ["auto_arm_simulation","auto_consider_simulation","auto_finish_simulation","send"])assert.equal(f.call(a,{}).code,"INVALID_COMMAND");
 });

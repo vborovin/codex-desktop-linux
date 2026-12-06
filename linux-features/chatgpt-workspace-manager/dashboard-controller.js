@@ -8,7 +8,7 @@ const {fail}=require("../chatgpt-local-history/archive-model.js");
 const catalog=createStatusCatalog();
 const record=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const exact=(v,ks)=>record(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
-const errors=new Set(["CAPSULE_LIMIT","INVALID_CAPSULE","INVALID_CAPSULE_URL","CAPSULE_EXISTS","CAPSULE_STALE","CONTINUATION_UNAVAILABLE","CONFIRM_CONTINUATION","INVALID_CONTINUATION_TARGET","PROJECT_MISMATCH","INVALID_POLICY","INVALID_POLICY_SCOPE","POLICY_LIMIT","SESSION_CHANGED","ALREADY_EXISTS","WORKSPACE_UNAVAILABLE","REVISION_CONFLICT","ANSWER_CHANGED","NOT_FOUND",
+const errors=new Set(["INVALID_AUTO_CONFIG","AUTO_LIMIT","INVALID_AUTO_INTENT","AUTO_CLOCK_ROLLBACK","CAPSULE_LIMIT","INVALID_CAPSULE","INVALID_CAPSULE_URL","CAPSULE_EXISTS","CAPSULE_STALE","CONTINUATION_UNAVAILABLE","CONFIRM_CONTINUATION","INVALID_CONTINUATION_TARGET","PROJECT_MISMATCH","INVALID_POLICY","INVALID_POLICY_SCOPE","POLICY_LIMIT","SESSION_CHANGED","ALREADY_EXISTS","WORKSPACE_UNAVAILABLE","REVISION_CONFLICT","ANSWER_CHANGED","NOT_FOUND",
   "INVALID_PAGE","INVALID_FOLDER","INVALID_CHAT","INVALID_THREAD","INVALID_COMMAND","INVALID_OVERRIDE","INDEX_LIMIT",
   "FOLDER_CYCLE","FOLDER_DEPTH","STALE_CURSOR","STALE_SNAPSHOT","INDEX_UNAVAILABLE","CONFIRM_MOVE_CONTENTS",
   "CHAT_ALREADY_BOUND","OBSERVATION_CONFLICT","INVALID_IMPORT","ARCHIVE_UNAVAILABLE","INVALID_INDEX","BUSY","INVALID_PARAMS",
@@ -91,6 +91,11 @@ function createDashboardController({workspace,reader=null,guard,makeId=randomUUI
         case "override":
           params(p,["revision","id","entityRevision","answerKey","status"]);
           result=tx(p.revision,{type:"override",id:p.id,revision:p.entityRevision,answerKey:p.answerKey,status:p.status});break;
+        case "autoView":params(p,["threadId"]);result=workspace.autoView(p.threadId);break;
+        case "autoConfig":params(p,["revision","threadId","config"]);result=tx(p.revision,{type:"auto_config",threadId:p.threadId,config:p.config});break;
+        case "autoPause":params(p,["revision","paused"]);result=tx(p.revision,{type:"auto_pause",paused:p.paused});break;
+        case "autoStop":params(p,["revision","threadId"]);result=tx(p.revision,{type:"auto_stop",threadId:p.threadId});break;
+        case "autoReconcile":params(p,["revision","id","confirmed"]);result=tx(p.revision,{type:"auto_reconcile",id:p.id,confirmed:p.confirmed,at:clock().getTime()});break;
         case "continuationView":
           params(p,["threadId"]);if(!key(p.threadId))fail("INVALID_PARAMS");result=workspace.continuationView(p.threadId);break;
         case "continuationTarget":

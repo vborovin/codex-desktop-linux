@@ -5,6 +5,7 @@ const {statusId,plainText}=require("./status-catalog.js");
 const policy=require("./workspace-policy.js");
 const continuation=require("./continuation.js");
 const events=require("./workspace-events.js");
+const auto=require("./auto-policy.js");
 const LIMITS=Object.freeze({chats:10000,threads:1000,folders:2000,projects:2000,depth:16,bytes:32*1024*1024,batch:500,page:50});
 const copy=v=>JSON.parse(JSON.stringify(v));
 const fail=m.fail,rec=m.record,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -49,7 +50,7 @@ function projection(p,owner){
 }
 function validate(s,owner){
   if(!rec(s))fail("INVALID_INDEX");
-  const {events:optionalEvents,...core}=s;
+  const {events:optionalEvents,automation:optionalAutomation,...core}=s;
   if(!(exact(core,["owner","revision","folders","projects","chats","threads"])||(exact(core,["owner","revision","folders","projects","chats","threads","policies"])||exact(core,["owner","revision","folders","projects","chats","threads","policies","capsules"])&&Array.isArray(s.capsules))&&Array.isArray(s.policies))||s.owner!==owner||!hex(owner)||!rev(s.revision))fail("INVALID_INDEX");
   const folders=unique(s.folders,"id",LIMITS.folders),projects=unique(s.projects,"cloudProjectId",LIMITS.projects),
     chats=unique(s.chats,"id",LIMITS.chats),threads=unique(s.threads,"id",LIMITS.threads);
@@ -79,7 +80,7 @@ function validate(s,owner){
     if(c.override!==null&&(!exact(c.override,["answerKey","status"])||!hex(c.override.answerKey)||
       c.override.answerKey!==c.projection?.answer?.key||(!statusId(c.override.status)||c.override.status==="unclassified")))fail("INVALID_OVERRIDE");
   }
-  const ix={folders,projects,chats,threads,members};policy.validatePolicies(s,ix);continuation.validate(s,ix);events.validate(s,ix);return ix;
+  const ix={folders,projects,chats,threads,members};policy.validatePolicies(s,ix);continuation.validate(s,ix);events.validate(s,ix);auto.validate(s,ix);return ix;
 }
 function bump(x){if(x.revision===Number.MAX_SAFE_INTEGER)fail("REVISION_LIMIT");x.revision++;}
 function apply(s,owner,commands,expectedRevision){
@@ -115,6 +116,20 @@ function apply(s,owner,commands,expectedRevision){
         expect(c,["threadId","epoch","sequence","mode","projection"]);
         projection(c.projection,owner);
         if(events.observe(d,ix,c,ingestProjection,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread)))changed=true;break;
+      case "auto_config":
+        expect(c,["threadId","config"]);auto.change(d,ix,c,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread));changed=true;break;
+      case "auto_pause":
+        expect(c,["paused"]);auto.change(d,ix,c,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread));changed=true;break;
+      case "auto_stop":
+        expect(c,["threadId"]);auto.change(d,ix,c,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread));changed=true;break;
+      case "auto_arm_simulation":
+        expect(c,["threadId","session","id","after","at","confirmed"]);auto.change(d,ix,c,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread));changed=true;break;
+      case "auto_consider_simulation":
+        expect(c,["session","event","at"]);auto.change(d,ix,c,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread));changed=true;break;
+      case "auto_finish_simulation":
+        expect(c,["id","session","outcome","at"]);auto.change(d,ix,c,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread));changed=true;break;
+      case "auto_reconcile":
+        expect(c,["id","confirmed","at"]);auto.change(d,ix,c,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread));changed=true;break;
       case "workspace_event_ack":
         expect(c,["receipt"]);events.ack(d,c.receipt);changed=true;break;
       case "reclassify":{
@@ -229,6 +244,7 @@ function apply(s,owner,commands,expectedRevision){
       }
       default:fail("INVALID_COMMAND");
     }
+    auto.invalidate(d,ix,c);
   }
   if(!changed)return s;
   bump(d);validate(d,owner);if(Buffer.byteLength(JSON.stringify(d))>LIMITS.bytes)fail("INDEX_LIMIT");
@@ -324,4 +340,5 @@ function capsuleDetail(s,threadId,id){
 }
 function eventOutbox(s){validate(s,s.owner);return events.outbox(s);}
 function inspectEvent(s,event){const ix=validate(s,s.owner),r=policy.makeResolver(s,ix);return events.inspect(s,ix,event,(c,t)=>r.forChat(c,t));}
-module.exports={LIMITS,ownerKey,chatKey,initial,validate,apply,page,detail,settings,archiveContexts,statusOptions,continuationView,continuationTarget,capsuleDetail,eventOutbox,inspectEvent};
+function autoView(s,id){const ix=validate(s,s.owner),r=policy.makeResolver(s,ix);return auto.view(s,ix,id,(c,t)=>r.forChat(c,t));}
+module.exports={LIMITS,ownerKey,chatKey,initial,validate,apply,page,detail,settings,archiveContexts,statusOptions,continuationView,continuationTarget,capsuleDetail,eventOutbox,inspectEvent,autoView};
