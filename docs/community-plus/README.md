@@ -18,6 +18,7 @@
 - [Технический дизайн P1](local-history-design.md).
 - [Исследование клиента 26.1123.101703](research-26.1123.101703.md).
 - [Этапы и критерии завершения](roadmap.md).
+- [Workspace Manager и рабочие статусы W01-W08](workspace-manager-design.md).
 - Основные ограничения upstream: [AGENTS.md](../../AGENTS.md), [архитектура модулей](../linux-features-architecture.md), [сборка](../build-and-packaging.md).
 
 ## Рабочий процесс
