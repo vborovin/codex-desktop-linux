@@ -1,0 +1,38 @@
+name: Community Node CI
+
+on:
+  push:
+    branches:
+      - feature/automation-bridge
+
+permissions:
+  contents: read
+
+concurrency:
+  group: community-node-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  community-node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep
+      - name: Record environment
+        run: |
+          git rev-parse HEAD
+          node --version
+          uname -sm
+      - name: Node syntax and regression tests
+        # Используем штатный runner, включая настоящие worker_threads, ФС,
+        # socket tests, совместные fixtures и проверку чистого TMPDIR.
+        run: bash scripts/ci/run-node-checks.sh all
