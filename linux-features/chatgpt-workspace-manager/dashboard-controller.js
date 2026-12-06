@@ -1,0 +1,112 @@
+"use strict";
+const {randomUUID}=require("node:crypto");
+const {createStatusCatalog,plainText}=require("./status-catalog.js");
+const {importArchivePage}=require("./workspace-import.js");
+const {createProjectInstructions}=require("./work-status.js");
+const {fail}=require("../chatgpt-local-history/archive-model.js");
+const catalog=createStatusCatalog();
+const record=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+const exact=(v,ks)=>record(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
+const errors=new Set(["SESSION_CHANGED","ALREADY_EXISTS","WORKSPACE_UNAVAILABLE","REVISION_CONFLICT","ANSWER_CHANGED","NOT_FOUND",
+  "INVALID_PAGE","INVALID_FOLDER","INVALID_CHAT","INVALID_THREAD","INVALID_COMMAND","INVALID_OVERRIDE","INDEX_LIMIT",
+  "FOLDER_CYCLE","FOLDER_DEPTH","STALE_CURSOR","STALE_SNAPSHOT","INDEX_UNAVAILABLE","CONFIRM_MOVE_CONTENTS",
+  "CHAT_ALREADY_BOUND","OBSERVATION_CONFLICT","INVALID_IMPORT","ARCHIVE_UNAVAILABLE","INVALID_INDEX","BUSY","INVALID_PARAMS",
+  "ARCHIVE_NOT_CONNECTED","ACTION_UNAVAILABLE","CANCELLED"]);
+const safe=e=>errors.has(e?.code)?e.code:"WORKSPACE_UNAVAILABLE";
+const key=v=>typeof v==="string"&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
+const project=v=>typeof v==="string"&&/^g-p-[a-zA-Z0-9_-]{1,128}$/.test(v);
+function chatUrl(c){
+  if(typeof c.conversationId!=="string"||!/^[a-zA-Z0-9_-]{1,128}$/.test(c.conversationId))return null;
+  if(c.cloudProjectId===null)return "https://chatgpt.com/c/"+c.conversationId;
+  // Проектный URL не угадываем: нужен подтвержденный slug/маршрут.
+  return null;
+}
+function createDashboardController({workspace,reader=null,guard,makeId=randomUUID}={}){
+  if(!workspace||typeof guard!=="function")fail("INVALID_PARAMS");
+  let closed=false,busy=false;
+  function check(){if(closed)fail("SESSION_CHANGED");try{guard();}catch{closed=true;fail("SESSION_CHANGED");}}
+  function params(p,ks){if(!exact(p,ks))fail("INVALID_PARAMS");}
+  function tx(revision,command){return workspace.transact({revision,commands:[command]});}
+  // Только узкие команды. ingest/ActionIntent/произвольные RPC не принимаются.
+  function invoke(action,p={}){
+    try{
+      check();if(busy)fail("BUSY");busy=true;
+    }catch(e){return {ok:false,code:safe(e)};}
+    try{
+      let result;
+      switch(action){
+        case "page":
+          params(p,["offset","limit","revision","folderId","allFolders","includeHidden","status","unreadOnly","search","projectId","allProjects","sort","subfolders"]);
+          result=workspace.page(p);break;
+        case "organization":{
+          params(p,[]);
+          const o=workspace.organization();
+          // Список папок ограничен W03; передаем только метаданные.
+          result={...o,metadata:workspace.metadata(),archiveConnected:!!reader,statuses:catalog.list().map(({id,label})=>({id,label}))};break;
+        }
+        case "instructions":params(p,[]);result={text:createProjectInstructions(catalog)};break;
+        case "detail":
+          params(p,["kind","id"]);if(!["chat","thread"].includes(p.kind)||!key(p.id))fail("INVALID_PARAMS");
+          result=workspace.detail(p.kind,p.id);break;
+        case "import":
+          params(p,["offset","revision"]);if(!reader)fail("ARCHIVE_NOT_CONNECTED");
+          result=importArchivePage({workspace,reader,guard:check,offset:p.offset,revision:p.revision,limit:10});break;
+        case "folderCreate":
+          params(p,["revision","parentId","name"]);result=tx(p.revision,{type:"folder_create",id:makeId(),parentId:p.parentId,name:p.name,order:0});break;
+        case "folderUpdate":
+          params(p,["revision","id","entityRevision","parentId","name","order"]);
+          result=tx(p.revision,{type:"folder_update",id:p.id,revision:p.entityRevision,parentId:p.parentId,name:p.name,order:p.order});break;
+        case "folderRemove":
+          params(p,["revision","id","entityRevision","moveContents"]);
+          result=tx(p.revision,{type:"folder_remove",id:p.id,revision:p.entityRevision,moveContents:p.moveContents});break;
+        case "projectLink":
+          params(p,["revision","cloudProjectId","folderId","title","entityRevision"]);
+          if(!project(p.cloudProjectId))fail("INVALID_PARAMS");
+          result=tx(p.revision,{type:"project_link",cloudProjectId:p.cloudProjectId,folderId:p.folderId,title:p.title,revision:p.entityRevision});break;
+        case "chatRegister":
+          params(p,["revision","conversationId","projectId","title","folderId"]);
+          if(!key(p.conversationId)||p.projectId!==null&&!project(p.projectId)||!plainText(p.title,120))fail("INVALID_PARAMS");
+          result=tx(p.revision,{type:"register",conversationId:p.conversationId,projectId:p.projectId,title:p.title,folderId:p.folderId});break;
+        case "chatSettings":
+          params(p,["revision","id","entityRevision","visibility","pinned","folderId"]);
+          result=tx(p.revision,{type:"chat_settings",id:p.id,revision:p.entityRevision,visibility:p.visibility,pinned:p.pinned,folderId:p.folderId});break;
+        case "threadCreate":
+          params(p,["revision","title","folderId","conversationRef","conversationRevision"]);
+          result=tx(p.revision,{type:"thread_create",id:makeId(),title:p.title,folderId:p.folderId,conversationRef:p.conversationRef,conversationRevision:p.conversationRevision});break;
+        case "threadUpdate":
+          params(p,["revision","id","entityRevision","title","folderId","lifecycle"]);
+          result=tx(p.revision,{type:"thread_update",id:p.id,revision:p.entityRevision,title:p.title,folderId:p.folderId,lifecycle:p.lifecycle});break;
+        case "seen":
+          params(p,["revision","id","entityRevision","answerKey"]);
+          result=tx(p.revision,{type:"seen",id:p.id,revision:p.entityRevision,answerKey:p.answerKey});break;
+        case "override":
+          params(p,["revision","id","entityRevision","answerKey","status"]);
+          result=tx(p.revision,{type:"override",id:p.id,revision:p.entityRevision,answerKey:p.answerKey,status:p.status});break;
+        case "preview":{
+          params(p,["revision","kind","id","answerKey"]);
+          if(!["chat","thread"].includes(p.kind)||!key(p.id))fail("INVALID_PARAMS");
+          const d=workspace.detail(p.kind,p.id),c=d.chat;
+          if(d.revision!==p.revision)fail("REVISION_CONFLICT");
+          const a=c.projection?.answer;
+          if((a?.key??null)!==p.answerKey)fail("ANSWER_CHANGED");
+          const status=c.override?.status??c.projection?.semantic.status??"unclassified";
+          const entry=catalog.get(status);
+          const template=entry?.action.template??null;
+          const eligible=c.availability!=="unavailable"&&c.visibility==="normal"&&(!d.thread||d.thread.lifecycle==="open")&&
+            !!a&&(c.projection?.freshness==="archive_only"&&c.projection.archive?.streamStatus!=="FAILURE"||c.projection?.transport==="completed")&&!!entry;
+          // Даже для архивного статуса только подсказка для ручного копирования.
+          // Никогда не используем next модели как инструкцию/шаблон.
+          result={status,label:entry?.label??"Не классифицирован",answerKey:a?.key??null,
+            freshness:c.projection?.freshness??"stale",url:chatUrl(c),kind:eligible?entry.action.kind:"open_chat",
+            template:eligible?template:null,requiresDecision:!!entry?.action.requiresDecision,
+            warning:"Проверь актуальный чат перед действием. Это только подготовка текста, не отправка.",
+            actionable:false};break;
+        }
+        default:fail("INVALID_COMMAND");
+      }
+      check();return {ok:true,result};
+    }catch(e){return {ok:false,code:safe(e)};}finally{busy=false;}
+  }
+  return Object.freeze({invoke,close(){closed=true;}});
+}
+module.exports={createDashboardController,chatUrl};

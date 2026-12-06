@@ -170,23 +170,36 @@ function apply(s,owner,commands,expectedRevision){
   bump(d);validate(d,owner);if(Buffer.byteLength(JSON.stringify(d))>LIMITS.bytes)fail("INDEX_LIMIT");
   return d;
 }
-function page(s,{offset=0,limit=50,revision=null,folderId=null,allFolders=true,includeHidden=false,status=null,unreadOnly=false,search=""}={}){
+function page(s,{offset=0,limit=50,revision=null,folderId=null,allFolders=true,includeHidden=false,status=null,unreadOnly=false,search="",projectId=null,allProjects=true,sort="recent",subfolders=true}={}){
   if(!rev(offset)||offset>LIMITS.chats||!Number.isInteger(limit)||limit<1||limit>LIMITS.page||
     !(revision===null||rev(revision))||offset>0&&revision===null||!nullable(folderId,local)||typeof allFolders!=="boolean"||
-    typeof includeHidden!=="boolean"||typeof unreadOnly!=="boolean"||!nullable(status,statusId)||typeof search!=="string"||search.length>200)fail("INVALID_PAGE");
+    typeof includeHidden!=="boolean"||typeof unreadOnly!=="boolean"||typeof allProjects!=="boolean"||!nullable(projectId,id)||!["recent","oldest","priority"].includes(sort)||typeof subfolders!=="boolean"||!nullable(status,statusId)||typeof search!=="string"||search.length>200)fail("INVALID_PAGE");
   if(revision!==null&&revision!==s.revision)fail("STALE_CURSOR");
   const ix=validate(s,s.owner),rows=[],query=search.trim().toLowerCase();
   if(folderId!==null&&!ix.folders.has(folderId))fail("INVALID_FOLDER");
+  const counters={total:0,generating:0,continue:0,attention:0,waiting:0,completed:0,unknown:0,unread:0};
+  const attention=new Set(["needs_context","needs_review","needs_build","needs_tests","needs_decision","needs_permission","blocked"]);
+  function inFolder(value){
+    if(allFolders)return true;
+    if(value===folderId)return true;
+    if(!subfolders||folderId===null)return false;
+    while(value!==null){value=ix.folders.get(value)?.parentId??null;if(value===folderId)return true;}
+    return false;
+  }
   function push(c,t){
     const p=c.projection,folder=t?t.folderId:c.folderId??ix.projects.get(c.cloudProjectId)?.folderId??null;
     const visible=c.visibility==="normal"&&(!t||t.lifecycle!=="completed");
-    if(!includeHidden&&!visible||!allFolders&&folder!==folderId)return;
+    if(!includeHidden&&!visible||!inFolder(folder)||!allProjects&&c.cloudProjectId!==projectId)return;
     const currentStatus=c.availability==="unavailable"?"unclassified":c.override?.status??p?.semantic.status??"unclassified";
     const unread=!!p?.answer&&p.answer.key!==c.lastSeenAnswerKey;
-    if(status!==null&&status!==currentStatus||unreadOnly&&!unread)return;
     const title=t?.title??c.title;
     if(query&&!(title+" "+c.title+" "+(p?.semantic.summary??"")).toLowerCase().includes(query))return;
-    rows.push({id:t?.id??c.id,kind:t?"thread":"chat",threadRevision:t?.revision??null,conversationRef:c.id,conversationId:c.conversationId,
+    const group=t?.lifecycle==="completed"?"completed":c.availability==="unavailable"?"unknown":
+      p?.transport==="generating"?"generating":["failed","interrupted","unavailable"].includes(p?.transport)?"unknown":currentStatus==="continue"?"continue":currentStatus==="waiting"?"waiting":
+      currentStatus==="completed"?"completed":attention.has(currentStatus)||currentStatus.startsWith("custom.")?"attention":"unknown";
+    counters.total++;counters[group]++;if(unread)counters.unread++;
+    if(status!==null&&status!==currentStatus||unreadOnly&&!unread)return;
+    rows.push({group,id:t?.id??c.id,kind:t?"thread":"chat",threadRevision:t?.revision??null,conversationRef:c.id,conversationId:c.conversationId,
       conversationRevision:c.revision,title,chatTitle:c.title,folderId:folder,projectId:c.cloudProjectId,lifecycle:t?.lifecycle??null,
       visibility:c.visibility,pinned:c.pinned,unread,availability:c.availability,status:currentStatus,
       modelStatus:p?.semantic.status??"unclassified",manualOverride:c.override!==null,summary:p?.semantic.summary??null,
@@ -196,9 +209,18 @@ function page(s,{offset=0,limit=50,revision=null,folderId=null,allFolders=true,i
   }
   for(const t of s.threads)push(ix.chats.get(t.activeConversationRef),t);
   for(const c of s.chats)if(!ix.members.has(c.id))push(c,null);
-  rows.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(Date.parse(b.observedAt??"1970-01-01")-Date.parse(a.observedAt??"1970-01-01"))||
+  const priorities={attention:0,continue:1,generating:2,waiting:3,unknown:4,completed:5};
+  rows.sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(sort==="priority"?priorities[a.group]-priorities[b.group]:0)||
+    (sort==="oldest"?1:-1)*((Date.parse(a.observedAt??"1970-01-01"))-(Date.parse(b.observedAt??"1970-01-01")))||
     a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
   const items=rows.slice(offset,offset+limit);
-  return {revision:s.revision,total:rows.length,items,nextOffset:offset+items.length<rows.length?offset+items.length:null};
+  return {revision:s.revision,counters,total:rows.length,items,nextOffset:offset+items.length<rows.length?offset+items.length:null};
 }
-module.exports={LIMITS,ownerKey,chatKey,initial,validate,apply,page};
+function detail(s,kind,id){
+  const ix=validate(s,s.owner);
+  const t=kind==="thread"?ix.threads.get(id):null;
+  const c=kind==="thread"?ix.chats.get(t?.activeConversationRef):kind==="chat"?ix.chats.get(id):null;
+  if(!c||kind==="chat"&&ix.members.has(c.id))fail("NOT_FOUND");
+  return copy({revision:s.revision,thread:t,chat:c});
+}
+module.exports={LIMITS,ownerKey,chatKey,initial,validate,apply,page,detail};

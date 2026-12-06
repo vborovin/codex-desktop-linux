@@ -59,13 +59,16 @@ function openWorkspace({root,identity,guard}={}){
     ownerKey:owner,
     transact({revision,commands}){check();const next=model.apply(data,owner,commands,revision);check();if(next!==data)commit(next);check();return {revision:data.revision};},
     page(request){check();const p=model.page(data,request);check();return copy(p);},
+    detail(kind,id){check();const v=model.detail(data,kind,id);check();return v;},
     archiveDigests(ids){check();if(!Array.isArray(ids)||ids.length>model.LIMITS.page||ids.some(x=>typeof x!=="string"||!x.trim()||x.length>1024))fail("INVALID_PAGE");
       const wanted=new Set(ids),items=data.chats.filter(c=>wanted.has(c.conversationId)).map(c=>({
         conversationId:c.conversationId,canonicalSha256:c.projection?.archive?.canonicalSha256??null,
         observed:c.projection?.freshness==="observed"}));check();return {revision:data.revision,items};},
     metadata(){check();const result={revision:data.revision,counts:{chats:data.chats.length,threads:data.threads.length,folders:data.folders.length,projects:data.projects.length}};check();return result;},
     // Доверенный worker, не напрямую renderer. Папки и проекты ограничены квотой.
-    organization(){check();const v=copy({revision:data.revision,folders:data.folders,projects:data.projects});check();return v;},
+    organization(){check();const projects=new Set(data.chats.map(c=>c.cloudProjectId).filter(x=>x!==null));
+      const ids=[...projects].sort(),v=copy({revision:data.revision,folders:data.folders,projects:data.projects,
+        observedProjects:ids.slice(0,2000),projectLimit:ids.length>2000});check();return v;},
     close
   });
 }
