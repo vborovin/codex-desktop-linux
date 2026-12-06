@@ -94,14 +94,99 @@ test("архив не доказывает доступность, не ожив
 test("пакетный импорт пропускает неизмененный архив, не загружает observed, сохраняет ошибки отдельно",()=>{
   const {importArchivePage}=require("./workspace-import.js");
   let a=tx(init(),ingest(p("same")),ingest(p("live","continue",date,"observed")));
-  const rows=["same","live","new","bad"].map(id=>({conversationId:id,key:m.hash(id),canonicalSha256:m.hash("answer")}));
+  const rows=["same","live","new","bad"].map(id=>({conversationId:id,projectId:null,key:m.hash(id),canonicalSha256:m.hash("answer")}));
   let reads=0;
   const reader={list:()=>({revision:"archive",items:rows,nextOffset:null}),read({key}){
     reads++;return key===m.hash("bad")?{ok:false,code:"STALE_SNAPSHOT"}:{ok:true,projection:p("new")};
   }};
-  const workspace={archiveDigests(ids){return {revision:a.revision,items:a.chats.filter(c=>ids.includes(c.conversationId)).map(c=>({
-    conversationId:c.conversationId,canonicalSha256:c.projection.archive?.canonicalSha256??null,observed:c.projection.freshness==="observed"}))};},
+  const workspace={archiveContexts(rows){return {revision:a.revision,items:w.archiveContexts(a,rows)};},
     transact({revision,commands}){a=w.apply(a,owner,commands,revision);return {revision:a.revision};}};
   const r=importArchivePage({reader,workspace,guard(){}});
   assert.equal(r.submitted,1);assert.equal(r.skipped,2);assert.equal(r.errors[0].code,"STALE_SNAPSHOT");assert.equal(reads,2);assert.equal(a.chats.length,3);
+});
+
+const {blank,catalogFor,renderTemplate}=require("./workspace-policy.js");
+const setPolicy=(scope,id,p)=>({type:"policy_set",scope,id,policy:p});
+const custom={id:"custom.mailbox",label:"Почта",description:"Требуется проверка почты"};
+const conf=(patch={})=>({...blank(),...patch});
+const tpl=(status,text)=>({status,text});
+test("политики: глобальная область, родитель, папка и поток; ограничения только ужесточаются",()=>{
+  let a=tx(init(),folder("root"),folder("child","root"),ingest(p()));
+  a=tx(a,thread(a,"flow","chat","child"));
+  a=tx(a,setPolicy("global",null,conf({statuses:[custom],templates:[tpl("continue","Общее")],maxContinuations:4})),
+    setPolicy("folder","root",conf({templates:[tpl("continue","Родитель"),tpl(custom.id,"Проверь почту")],automationDisabled:true,maxContinuations:2})),
+    setPolicy("folder","child",conf({statuses:[{...custom,label:"Почта COORD"}],templates:[tpl("continue","Дочернее")]})),
+    setPolicy("thread","flow",conf({templates:[tpl("continue","Давай дальше {{thread.title}}")],maxContinuations:5})));
+  const e=w.settings(a,"thread","flow").effective,get=id=>e.statuses.find(x=>x.id===id);
+  assert.equal(get("continue").template,"Давай дальше {{thread.title}}");assert.equal(get("continue").source.scope,"thread");
+  assert.equal(get(custom.id).label,"Почта COORD");assert.equal(get(custom.id).template,"Проверь почту");assert.equal(get(custom.id).requiresDecision,true);
+  assert.equal(e.automationDisabled,true);assert.equal(e.maxContinuations,2);
+  assert.equal(get("continue").automatic,false);
+  assert.equal(renderTemplate(get("continue").template,{title:"NETWORK",url:null}),"Давай дальше NETWORK");
+  assert.equal(renderTemplate("Открой {{conversation.url}}",{title:"NETWORK",url:null}),null);
+  a=tx(a,setPolicy("thread","flow",conf({templates:[tpl("continue",null)]})));
+  assert.equal(w.settings(a,"thread","flow").effective.statuses.find(x=>x.id==="continue").template,null);
+  a=tx(a,setPolicy("thread","flow",null));
+  assert.equal(w.settings(a,"thread","flow").effective.statuses.find(x=>x.id==="continue").template,"Дочернее");
+});
+test("валидатор политик: область, встроенные определения, неизвестные шаблоны и повторные ID",()=>{
+  const a=init();
+  for(const policy of [
+    conf({statuses:[{...custom,id:"continue"}]}),conf({statuses:[custom,custom]}),
+    conf({templates:[tpl("completed","Давай")]}),conf({templates:[tpl("continue","{{next}}")]}),
+    conf({templates:[tpl("unknown","x")]}),conf({templates:[tpl("continue","x"),tpl("continue","y")]}),
+    conf({maxContinuations:6}),conf({automationDisabled:"true"}),{...blank(),autoSend:true}
+  ])assert.throws(()=>tx(a,setPolicy("global",null,policy)),{code:"INVALID_POLICY"});
+  assert.throws(()=>tx(a,setPolicy("folder","unknown",blank())),{code:"INVALID_POLICY_SCOPE"});
+  const b=tx(a,setPolicy("global",null,blank()));
+  assert.throws(()=>w.apply(b,owner,[setPolicy("global",null,null)],a.revision),{code:"REVISION_CONFLICT"});
+});
+test("перемещение и удаление папки меняет действующий каталог, не облачный проект",()=>{
+  let a=tx(init(),folder("parent"),folder("child","parent"),ingest(p()));
+  a=tx(a,thread(a,"flow","chat","child"),setPolicy("folder","parent",conf({statuses:[custom]})));
+  assert.equal(catalogFor(w.settings(a,"thread","flow").effective).has(custom.id),true);
+  a=tx(a,{type:"folder_remove",id:"parent",revision:0,moveContents:true});
+  assert.equal(catalogFor(w.settings(a,"thread","flow").effective).has(custom.id),false);
+  assert.equal(a.policies.length,0);assert.equal(a.chats[0].cloudProjectId,null);
+});
+test("удаленный custom override не превращается в continue и не стирается молча",()=>{
+  let a=tx(init(),ingest(p()),setPolicy("global",null,conf({statuses:[custom]})));
+  const key=a.chats[0].projection.answer.key;
+  a=tx(a,{type:"override",id:k("chat"),revision:0,answerKey:key,status:custom.id});
+  assert.equal(w.page(a).items[0].status,custom.id);
+  a=tx(a,setPolicy("global",null,null));
+  assert.equal(w.page(a).items[0].status,"unclassified");assert.equal(a.chats[0].override.status,custom.id);
+  assert.throws(()=>tx(a,{type:"override",id:k("chat"),revision:1,answerKey:key,status:custom.id}),{code:"INVALID_OVERRIDE"});
+});
+test("переклассификация того же снимка сохраняет прочитанность, ответ и время",()=>{
+  const original=p(),unknown={...original,semantic:{kind:"unknown_status",reason:"UNKNOWN_STATUS",status:"unclassified",parserVersion:1,summary:null,next:null,progress:null}};
+  let a=tx(init(),ingest(unknown));const key=original.answer.key;
+  a=tx(a,{type:"seen",id:k("chat"),revision:0,answerKey:key},setPolicy("global",null,conf({statuses:[custom]})));
+  const updated={...original,semantic:{...original.semantic,status:custom.id}};
+  a=tx(a,{type:"reclassify",projection:updated});
+  assert.equal(w.page(a).items[0].status,custom.id);assert.equal(w.page(a).items[0].unread,false);
+  assert.equal(a.chats[0].projection.answer.key,key);assert.equal(a.chats[0].projection.observedAt,original.observedAt);
+  assert.equal(tx(a,{type:"reclassify",projection:updated}),a);
+  assert.throws(()=>tx(a,{type:"reclassify",projection:{...updated,observedAt:"2026-12-06T12:00:00Z"}}),{code:"OBSERVATION_CONFLICT"});
+});
+test("повторный импорт выбирает каталог области и переклассифицирует только архив",()=>{
+  const {importArchivePage}=require("./workspace-import.js");
+  let a=tx(init(),folder("root"),ingest(p("chat")),ingest(p("live","continue",date,"observed")));
+  a=tx(a,{type:"chat_settings",id:k("chat"),revision:0,visibility:"normal",pinned:false,folderId:"root"},
+    setPolicy("folder","root",conf({statuses:[custom]})));
+  const items=["chat","live"].map(id=>({conversationId:id,projectId:null,key:m.hash(id),canonicalSha256:m.hash("answer")}));
+  let reads=0;
+  const reader={list:()=>({revision:"archive",items,nextOffset:null}),read(q,catalog){
+    reads++;assert.equal(catalog.has(custom.id),true);assert.equal(q.key,m.hash("chat"));
+    return {ok:true,projection:p("chat",custom.id)};
+  }};
+  const workspace={archiveContexts(rows){return {revision:a.revision,items:w.archiveContexts(a,rows)};},
+    transact({revision,commands}){a=w.apply(a,owner,commands,revision);return {revision:a.revision};}};
+  const r=importArchivePage({reader,workspace,guard(){},reclassify:true});
+  assert.equal(r.submitted,1);assert.equal(r.skipped,1);assert.equal(reads,1);
+  assert.equal(w.page(a).items.find(x=>x.conversationId==="chat").status,custom.id);
+});
+test("старый индекс v1 без policies читается и получает поле при первой записи",()=>{
+  const old=init();delete old.policies;w.validate(old,owner);
+  const a=tx(old,setPolicy("global",null,blank()));assert.equal(a.policies.length,1);assert.equal(old.policies,undefined);
 });

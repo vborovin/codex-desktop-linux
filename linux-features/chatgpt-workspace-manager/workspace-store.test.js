@@ -34,3 +34,12 @@ test("пропавший индекс существующего аккаунт�
   const f=fixture(t),a=f.open();a.close();fs.unlinkSync(f.file("workspace.json"));
   assert.throws(()=>f.open(),{code:"INVALID_INDEX"});assert.equal(fs.existsSync(f.file("workspace.json")),false);
 });
+
+test("реальная ФС: политика сохраняется после повторного открытия",linux,t=>{
+  const f=fixture(t),a=f.open();
+  try{a.transact({revision:0,commands:[{type:"policy_set",scope:"global",id:null,
+    policy:{statuses:[],templates:[{status:"continue",text:"Следующий шаг"}],automationDisabled:true,maxContinuations:2}}]});}
+  finally{a.close();}
+  const b=f.open();try{const p=b.settings("global",null);assert.equal(p.effective.automationDisabled,true);
+    assert.equal(p.effective.statuses.find(x=>x.id==="continue").template,"Следующий шаг");}finally{b.close();}
+});

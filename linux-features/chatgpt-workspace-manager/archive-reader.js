@@ -44,13 +44,13 @@ function createArchiveReader({identity,guard,root,store,catalog=createStatusCata
     const items=rows.slice(offset,offset+limit);
     return {revision:rev,total:rows.length,items,nextOffset:offset+items.length<rows.length?offset+items.length:null};
   }
-  function read({key,canonicalSha256}={}){
+  function read({key,canonicalSha256}={},effectiveCatalog=catalog){
     check();if(!hex(key)||!hex(canonicalSha256))m.fail("INVALID_ARCHIVE_ENTRY");
     let result;
     try{
       const entry=source.viewerSnapshotEntry(principal,key);check();
       if(entry.canonicalSha256!==canonicalSha256)result={ok:false,code:"STALE_SNAPSHOT",key};
-      else result={ok:true,projection:projectArchive({identity:principal,key,entry,catalog})};
+      else result={ok:true,projection:projectArchive({identity:principal,key,entry,catalog:effectiveCatalog})};
     }catch(e){check();result={ok:false,key,code:known.has(e?.code)?e.code:"ARCHIVE_UNAVAILABLE"};}
     check();return result;
   }

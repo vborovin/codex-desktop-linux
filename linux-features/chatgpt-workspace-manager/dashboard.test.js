@@ -17,7 +17,8 @@ const filter={offset:0,limit:50,revision:null,folderId:null,allFolders:true,incl
 function fixture(){
   let s=w.initial(owner),revoked=false,seq=0;
   const store={page:p=>w.page(s,p),detail:(kind,id)=>w.detail(s,kind,id),
-    organization:()=>({revision:s.revision,folders:s.folders,projects:s.projects}),
+    organization:()=>({revision:s.revision,folders:s.folders,projects:s.projects,statuses:w.statusOptions(s)}),
+    settings:(scope,id)=>w.settings(s,scope,id),
     metadata:()=>({revision:s.revision,counts:{chats:s.chats.length}}),
     transact:({revision,commands})=>{s=w.apply(s,owner,commands,revision);return {revision:s.revision};}};
   const c=createDashboardController({workspace:store,guard(){if(revoked)throw Error("secret");},makeId:()=>"id-"+(++seq)});
@@ -84,4 +85,18 @@ test("рендерер содержит локальную страницу и �
   assert.ok(HTML.includes('src="/dashboard.js"'));assert.ok(CSS.includes("color-scheme:light dark"));
   const source=dashboardScript.toString();assert.ok(source.includes("textContent"));assert.ok(!source.includes("innerHTML"));
   assert.ok(!source.includes("eval("));assert.doesNotThrow(()=>new Function("return ("+source+")"));
+});
+
+test("контроллер: собственная политика, контекстная инструкция, шаблон и CAS",()=>{
+  const f=fixture(),p=projection("chat");f.tx(ingest(p));
+  const own={statuses:[{id:"custom.mailbox",label:"Почта",description:"Проверить почту"}],
+    templates:[{status:"continue",text:"Продолжай {{thread.title}}"}],automationDisabled:true,maxContinuations:2};
+  assert.equal(f.call("policySet",{revision:1,scope:"global",id:null,policy:own}).ok,true);
+  assert.equal(f.call("policyGet",{scope:"global",id:null}).result.effective.maxContinuations,2);
+  assert.ok(f.call("instructions",{scope:"global",id:null}).result.text.includes("custom.mailbox"));
+  const req={revision:2,kind:"chat",id:key("chat"),answerKey:p.answer.key};
+  const r=f.call("preview",req).result;
+  assert.equal(r.template,"Продолжай chat");assert.equal(r.actionable,false);
+  assert.equal(f.call("policySet",{revision:2,scope:"global",id:null,policy:null}).ok,true);
+  assert.equal(f.call("preview",req).code,"REVISION_CONFLICT");
 });

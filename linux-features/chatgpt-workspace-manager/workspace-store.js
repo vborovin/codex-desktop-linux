@@ -60,6 +60,8 @@ function openWorkspace({root,identity,guard}={}){
     transact({revision,commands}){check();const next=model.apply(data,owner,commands,revision);check();if(next!==data)commit(next);check();return {revision:data.revision};},
     page(request){check();const p=model.page(data,request);check();return copy(p);},
     detail(kind,id){check();const v=model.detail(data,kind,id);check();return v;},
+    settings(scope,id){check();const v=model.settings(data,scope,id);check();return v;},
+    archiveContexts(rows){check();const items=model.archiveContexts(data,rows);check();return {revision:data.revision,items};},
     archiveDigests(ids){check();if(!Array.isArray(ids)||ids.length>model.LIMITS.page||ids.some(x=>typeof x!=="string"||!x.trim()||x.length>1024))fail("INVALID_PAGE");
       const wanted=new Set(ids),items=data.chats.filter(c=>wanted.has(c.conversationId)).map(c=>({
         conversationId:c.conversationId,canonicalSha256:c.projection?.archive?.canonicalSha256??null,
@@ -68,7 +70,7 @@ function openWorkspace({root,identity,guard}={}){
     // Доверенный worker, не напрямую renderer. Папки и проекты ограничены квотой.
     organization(){check();const projects=new Set(data.chats.map(c=>c.cloudProjectId).filter(x=>x!==null));
       const ids=[...projects].sort(),v=copy({revision:data.revision,folders:data.folders,projects:data.projects,
-        observedProjects:ids.slice(0,2000),projectLimit:ids.length>2000});check();return v;},
+        observedProjects:ids.slice(0,2000),projectLimit:ids.length>2000,statuses:model.statusOptions(data)});check();return v;},
     close
   });
 }

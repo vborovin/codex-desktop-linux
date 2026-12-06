@@ -3,11 +3,12 @@ const {randomUUID}=require("node:crypto");
 const {createStatusCatalog,plainText}=require("./status-catalog.js");
 const {importArchivePage}=require("./workspace-import.js");
 const {createProjectInstructions}=require("./work-status.js");
+const {catalogFor,renderTemplate}=require("./workspace-policy.js");
 const {fail}=require("../chatgpt-local-history/archive-model.js");
 const catalog=createStatusCatalog();
 const record=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const exact=(v,ks)=>record(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
-const errors=new Set(["SESSION_CHANGED","ALREADY_EXISTS","WORKSPACE_UNAVAILABLE","REVISION_CONFLICT","ANSWER_CHANGED","NOT_FOUND",
+const errors=new Set(["INVALID_POLICY","INVALID_POLICY_SCOPE","POLICY_LIMIT","SESSION_CHANGED","ALREADY_EXISTS","WORKSPACE_UNAVAILABLE","REVISION_CONFLICT","ANSWER_CHANGED","NOT_FOUND",
   "INVALID_PAGE","INVALID_FOLDER","INVALID_CHAT","INVALID_THREAD","INVALID_COMMAND","INVALID_OVERRIDE","INDEX_LIMIT",
   "FOLDER_CYCLE","FOLDER_DEPTH","STALE_CURSOR","STALE_SNAPSHOT","INDEX_UNAVAILABLE","CONFIRM_MOVE_CONTENTS",
   "CHAT_ALREADY_BOUND","OBSERVATION_CONFLICT","INVALID_IMPORT","ARCHIVE_UNAVAILABLE","INVALID_INDEX","BUSY","INVALID_PARAMS",
@@ -42,15 +43,23 @@ function createDashboardController({workspace,reader=null,guard,makeId=randomUUI
           params(p,[]);
           const o=workspace.organization();
           // Список папок ограничен W03; передаем только метаданные.
-          result={...o,metadata:workspace.metadata(),archiveConnected:!!reader,statuses:catalog.list().map(({id,label})=>({id,label}))};break;
+          result={...o,metadata:workspace.metadata(),archiveConnected:!!reader,statuses:o.statuses??catalog.list().map(({id,label})=>({id,label}))};break;
         }
-        case "instructions":params(p,[]);result={text:createProjectInstructions(catalog)};break;
+        case "instructions":{
+          if(exact(p,[]))result={text:createProjectInstructions(workspace.settings?catalogFor(workspace.settings("global",null).effective):catalog)};
+          else{params(p,["scope","id"]);result={text:createProjectInstructions(catalogFor(workspace.settings(p.scope,p.id).effective))};}
+          break;
+        }
+        case "policyGet":params(p,["scope","id"]);result=workspace.settings(p.scope,p.id);break;
+        case "policySet":
+          params(p,["revision","scope","id","policy"]);result=tx(p.revision,{type:"policy_set",scope:p.scope,id:p.id,policy:p.policy});break;
         case "detail":
           params(p,["kind","id"]);if(!["chat","thread"].includes(p.kind)||!key(p.id))fail("INVALID_PARAMS");
           result=workspace.detail(p.kind,p.id);break;
+        case "reclassify":
         case "import":
           params(p,["offset","revision"]);if(!reader)fail("ARCHIVE_NOT_CONNECTED");
-          result=importArchivePage({workspace,reader,guard:check,offset:p.offset,revision:p.revision,limit:10});break;
+          result=importArchivePage({workspace,reader,guard:check,offset:p.offset,revision:p.revision,limit:10,reclassify:action==="reclassify"});break;
         case "folderCreate":
           params(p,["revision","parentId","name"]);result=tx(p.revision,{type:"folder_create",id:makeId(),parentId:p.parentId,name:p.name,order:0});break;
         case "folderUpdate":
@@ -89,16 +98,17 @@ function createDashboardController({workspace,reader=null,guard,makeId=randomUUI
           if(d.revision!==p.revision)fail("REVISION_CONFLICT");
           const a=c.projection?.answer;
           if((a?.key??null)!==p.answerKey)fail("ANSWER_CHANGED");
-          const status=c.override?.status??c.projection?.semantic.status??"unclassified";
-          const entry=catalog.get(status);
-          const template=entry?.action.template??null;
+          const available=d.effectivePolicy.statuses;
+          const entry=available.find(x=>x.id===(c.override?c.override.status:c.projection?.semantic.status));
+          const status=entry?.id??"unclassified";
+          const template=renderTemplate(entry?.template??null,{title:d.thread?.title??c.title,url:chatUrl(c)});
           const eligible=c.availability!=="unavailable"&&c.visibility==="normal"&&(!d.thread||d.thread.lifecycle==="open")&&
             !!a&&(c.projection?.freshness==="archive_only"&&c.projection.archive?.streamStatus!=="FAILURE"||c.projection?.transport==="completed")&&!!entry;
           // Даже для архивного статуса только подсказка для ручного копирования.
           // Никогда не используем next модели как инструкцию/шаблон.
           result={status,label:entry?.label??"Не классифицирован",answerKey:a?.key??null,
-            freshness:c.projection?.freshness??"stale",url:chatUrl(c),kind:eligible?entry.action.kind:"open_chat",
-            template:eligible?template:null,requiresDecision:!!entry?.action.requiresDecision,
+            freshness:c.projection?.freshness??"stale",url:chatUrl(c),kind:eligible?entry.kind:"open_chat",
+            template:eligible?template:null,requiresDecision:!!entry?.requiresDecision,
             warning:"Проверь актуальный чат перед действием. Это только подготовка текста, не отправка.",
             actionable:false};break;
         }
