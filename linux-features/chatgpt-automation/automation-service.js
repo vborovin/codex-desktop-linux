@@ -30,7 +30,7 @@ const safe=(e,allowed,fallback)=>allowed.has(e?.code)?e.code:fallback;
 // Доверенный владелец подтверждает конфигурацию и grants до вызова. Это не Electron adapter.
 // Внешний каталог намеренно не содержит прямых UI-команд, arm, tick или runNext.
 async function openAutomationService({enabled=false,root,principal,definitions,sources=[],grants=["bridge.read"],
-  guard,watchRevoke,authorize,execute,clock=Date.now,serve=false,runtimeDir,audit,retention}={}){
+  guard,watchRevoke,authorize,execute,clock=Date.now,serve=false,runtimeDir,audit,retention,ownerUi}={}){
   if(enabled!==true)fail("PERMISSION_DENIED");
   if(process.platform!=="linux"||typeof root!=="string"||!path.isAbsolute(root)||!key(principal?.accountId)||!key(principal?.userId)||
       !Array.isArray(sources)||sources.length>MAX_SOURCES||!Array.isArray(grants)||!grants.length||
@@ -43,13 +43,16 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
   if(policy&&(!Number.isSafeInteger(policy.archiveBytes)||policy.archiveBytes<MIN_BUDGET||policy.archiveBytes>MAX_BUDGET||
       !Number.isInteger(policy.keepJobs)||policy.keepJobs<0||policy.keepJobs>128||
       !Number.isInteger(policy.keepRuns)||policy.keepRuns<0||policy.keepRuns>16))fail("INVALID_PARAMS");
+  if(ownerUi!==undefined&&(!ownerUi||typeof ownerUi.confirm!=="function"||
+      Object.keys(ownerUi).length!==1||grants.includes("workflow.approve")))fail("INVALID_PARAMS");
+  const confirmOwner=ownerUi?.confirm;
   const configs=copy(sources),registrations=configs.map(sourceRegistration);
   if(new Set(registrations.map(s=>s.id)).size!==registrations.length)fail("INVALID_PARAMS");
   const approved=[...grants],allowed=new Set(approved);
   const identity=Object.freeze({accountId:principal.accountId,userId:principal.userId});
   const owner=hash(JSON.stringify([identity.accountId,identity.userId]));
   const account=path.join(root,owner);
-  let jobs,bus,runtime,server,unsubscribe,opening=true,revoked=false,closing=false,closed=false;
+  let jobs,bus,runtime,server,unsubscribe,consoleOwner,opening=true,revoked=false,closing=false,closed=false;
   let armed=false,polling=false,timer=null,cycle=null,closePromise=null,lastCycle=null,lastError=null;
   let pollingGeneration=0,lastRetention=null;
   const watchers=[];
@@ -95,6 +98,7 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
     closing=true;disarm();
     closePromise=Promise.resolve().then(async()=>{
       let failed=false;
+      consoleOwner?.dispose();
       try{unsubscribe?.();}catch{failed=true;}
       unsubscribe=null;
       // Сначала закрываем вход и прерываем исполнителя, затем ждем завершения цикла.
@@ -212,11 +216,19 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
     runtime=openWorkflowRuntime({root,principal:identity,definitions,jobs,bus,guard:sessionGuard,
       authorize:commandAllowed,clock,archiveBytes:policy?.archiveBytes});
     if(policy)lastRetention={jobs:jobs.storage(),runs:runtime.storage()};
-    const dispatcher=createDispatcher({grants:approved,audit,handlers:{
+    const handlers={
       "automation.status":(_,ctx)=>{sessionGuard(ctx.signal);return diagnostics();},
       ...jobHandlers({jobs,guard:sessionGuard}),
       ...workflowHandlers({runtime,guard:sessionGuard})
-    }});
+    };
+    const dispatcher=createDispatcher({grants:approved,audit,handlers});
+    if(confirmOwner){
+      const {createOwnerConsole}=require("./owner-console.js");
+      const local=createDispatcher({grants:["bridge.read","jobs.read","jobs.write","workflow.read","workflow.manage","workflow.run"],
+        audit,handlers});
+      consoleOwner=createOwnerConsole({guard:sessionGuard,dispatch:local.dispatch,runtime,
+        control:{arm,pause,startPolling,status:diagnostics},confirm:confirmOwner,externalGrants:approved,externalEnabled:serve});
+    }
     // Даже встроенные bridge.status/capabilities привязаны к текущей сессии.
     const guardedDispatcher=Object.freeze({dispatch(request,signal){sessionGuard(signal);return dispatcher.dispatch(request,signal);}});
     if(serve){
@@ -224,7 +236,7 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
       server=await startServer({runtimeDir,dispatcher:guardedDispatcher,enabled:true});
     }
     sessionGuard();opening=false;
-    return Object.freeze({ownerKey:owner,dispatcher:guardedDispatcher,
+    return Object.freeze({ownerKey:owner,dispatcher:guardedDispatcher,ownerConsole:consoleOwner??null,
       endpoint:server?Object.freeze({socketPath:server.socketPath,tokenPath:server.tokenPath}):null,
       arm,pause,tick,startPolling,stopPolling,archiveCompleted,status:diagnostics,close});
   }catch(e){
