@@ -260,3 +260,10 @@ test("renderer: разные ошибки контракта подписки и
   assert.equal(await saveSelectedChat(g.input), false);
   assert.deepEqual(g.notices, [{ ok: false, code: "AUTH_SCOPE_WATCH_CONTRACT", stage: "IDENTITY_WATCH" }]);
 });
+
+test("renderer: статус FAILURE сохраняется как техническая метка, а не COMPLETE", async t => {
+  const f = renderer(t, { status: "FAILURE" });
+  assert.equal(await saveSelectedChat(f.input), true);
+  assert.equal(f.saved.length, 1);
+  assert.equal(f.saved[0].detail.streamStatus, "FAILURE");
+});

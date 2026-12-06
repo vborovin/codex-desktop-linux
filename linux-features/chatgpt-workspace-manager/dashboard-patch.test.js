@@ -14,3 +14,17 @@ test("патчи main, preload и settings совместимы с истори�
   assert.throws(()=>w.applyMain("/*communityWorkspaceMainV1*/"),/partial/);
   assert.doesNotThrow(()=>new Function(w.workerSource()));
 });
+
+test("main: известный маркер сохраняет связь с регистрацией, чужой или поврежденный маркер отклоняется",()=>{
+  const a=history.applyMain(main),b=automation.applyMain(a),c=w.applyMain(b);
+  for(const [marker,channel] of [["communityLocalHistoryMainV11","community:local-history-v1"],
+    ["communityAutomationMainV1","community:automation-v1"],["communityWorkspaceMainV1","community:workspace-v1"]]){
+    assert.ok(c.includes("/*"+marker+"*/td.ipcMain.handle("+JSON.stringify(channel)+","));
+  }
+  assert.throws(()=>automation.applyMain(main.replace(";td.ipcMain",";/*unknown*/td.ipcMain")),/expected one/);
+  const damaged=a.replace('/*communityLocalHistoryMainV11*/td.ipcMain.handle("community:local-history-v1",',
+    '/*communityLocalHistoryMainV11*/td.ipcMain.handle("other",');
+  assert.throws(()=>automation.applyMain(damaged),/Несогласованный маркер/);
+  const hw=w.applyMain(a);assert.equal(w.applyMain(hw),hw);assert.equal(history.applyMain(hw),hw);
+  assert.doesNotThrow(()=>new Function(hw));
+});

@@ -80,7 +80,7 @@ async function saveSelectedChat({ scope, auth, request, selection, bridge, notif
     // Не доверяем ревизиям до реальной приемки облачной схемы.
     stage = "SERIALIZE";
     const detail = { conversationId, projectId, completeness: "full", temporary: false, streaming: false,
-      revisionTrusted: false, revision: null, payload };
+      revisionTrusted: false, revision: null, streamStatus: status.status, payload };
     const json = JSON.stringify(detail);
     if (new TextEncoder().encode(json).length > 64 * 1024 * 1024) reject("PAYLOAD_LIMIT");
     check();

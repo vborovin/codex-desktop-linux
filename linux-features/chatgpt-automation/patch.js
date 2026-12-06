@@ -19,9 +19,15 @@ function workerSource(){
 }
 function applyMain(source){
   if(source.includes(MAIN)){if(count(source,MAIN)!==1||count(source,JSON.stringify(CHANNEL))!==2||!source.includes(".createAutomationIntegration("))throw Error("Automation: partial main patch");return source;}
-  const p=new RegExp("getContextForWebContents:(?<context>"+ID+"),getPrimaryWindow:"+ID+",[\\s\\S]{0,900}?isTrustedIpcEvent:(?<trusted>"+ID+"),requestDevRelaunch:"+ID+"\\}="+ID+";(?<electron>"+ID+")\\.ipcMain\\.handle\\(","g");
+  const p=new RegExp("getContextForWebContents:(?<context>"+ID+"),getPrimaryWindow:"+ID+",[\\s\\S]{0,900}?isTrustedIpcEvent:(?<trusted>"+ID+"),requestDevRelaunch:"+ID+"\\}="+ID+";(?<previous>/\\*(?:communityLocalHistoryMainV11)\\*/)?(?<electron>"+ID+")\\.ipcMain\\.handle\\(","g");
   const m=one([...source.matchAll(p)],"trusted IPC owner"),{context,trusted,electron}=m.groups;
-  const i=m.index+m[0].length-(electron+".ipcMain.handle(").length;
+  const i=m.index+m[0].length-(electron+".ipcMain.handle(").length-(m.groups.previous?.length??0);
+  // Сохраняем маркер предыдущей feature вместе с ее регистрацией.
+  if(m.groups.previous){
+    const channel=m.groups.previous==="/*communityLocalHistoryMainV11*/"?"community:local-history-v1":"community:automation-v1";
+    if(!source.startsWith(m.groups.previous+electron+".ipcMain.handle("+JSON.stringify(channel)+",",i))
+      throw Error("Несогласованный маркер предыдущего main-патча");
+  }
   const code="/*"+MAIN+"*/"+electron+".ipcMain.handle("+JSON.stringify(CHANNEL)+","+bundle(["integration-main.js","protocol.js"],"integration-main.js")+
     ".createAutomationIntegration({electron:"+electron+",trusted:"+trusted+",contextFor:"+context+",workerSource:"+JSON.stringify(workerSource())+"}).handle);";
   return source.slice(0,i)+code+source.slice(i);

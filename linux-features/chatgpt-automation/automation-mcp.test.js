@@ -115,6 +115,7 @@ test("реальный Unix socket: MCP не исполняет задания �
   service.arm();await service.tick();assert.equal(calls,1);
   assert.equal(payload(await call(s,"job_status",{id:r.id})).state,"succeeded");
   await service.close();service=await start();
-  assert.equal((await list(s)).error.code,"BRIDGE_UNAVAILABLE");
+  const unavailable=await list(s);
+  assert.deepEqual(unavailable,{jsonrpc:"2.0",id:2,error:{code:-32000,message:"BRIDGE_UNAVAILABLE"}});
   assert.equal(calls,1);
 });

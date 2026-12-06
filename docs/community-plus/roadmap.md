@@ -99,3 +99,5 @@ A06 остается отложенным. Приемка A02b и автомат
 - [ ] Q05: консолидация инфраструктуры и документации после зеленых тестов.
 
 Q02a: [.github/workflows/community-node.yml](../../.github/workflows/community-node.yml) - Ubuntu, Node 24, pinned actions как в upstream CI, contents: read, checkout без сохранения credentials, отмена устаревшего запуска той же ветки. Без секретов, установки приложения, Rust/Nix и изменения main. Проверяются все отслеживаемые JS и тесты, штатный watchdog и отсутствие мусора в TMPDIR. Пропущенные upstream fixtures не считаются приемкой ASAR. Локальный эквивалент: `bash scripts/ci/run-node-checks.sh all`.
+
+Q02.1: первый CI на 46848af ([run 47632568913](https://github.com/vborovin/codex-desktop-linux/actions/runs/47632568913)): 2479 тестов, 2393 pass, 4 fail, 82 skip. Исправлены три причины: композиция main-патчей с сохранением маркеров и проверки канала, передача streamStatus в ручной архив, тест JSON-RPC ошибки MCP (numeric code -32000 и строковый message). Добавлены тесты поврежденного маркера, комбинации History+Workspace и FAILURE. Реальная регрессия после исправлений ожидает повторного CI.
