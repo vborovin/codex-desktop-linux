@@ -45,9 +45,10 @@ function valid(schema,v){
     default:return false;
   }
 }
-function selectTools(groups,methods){
-  const allowed=new Set(groups),available=new Set(methods);
-  return catalog.filter(t=>allowed.has(t.group)&&available.has(t.method));
+function selectTools(groups,methods,jobMethods=[]){
+  const allowed=new Set(groups),available=new Set(methods),jobs=new Set(jobMethods);
+  return catalog.filter(t=>allowed.has(t.group)&&available.has(t.method)&&
+    (t.name!=="job_focus"||jobs.has("app.focus"))&&(t.name!=="job_open_chat"||jobs.has("chat.open")));
 }
 function describe(t){
   return {name:t.name,description:t.description,inputSchema:structuredClone(t.inputSchema),

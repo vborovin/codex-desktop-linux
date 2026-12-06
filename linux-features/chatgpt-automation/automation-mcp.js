@@ -27,7 +27,11 @@ function createMcpSession({invoke,groups=["read"]}={}){
     const r=await invoke("bridge.capabilities",{});
     if(!record(r)||r.protocol!==1||!Array.isArray(r.methods)||r.methods.length>128||
         r.methods.some(m=>typeof m!=="string"||m.length>64))throw new BridgeError("UNAVAILABLE");
-    return selectTools(policy,r.methods);
+    // Старый ответ без списка поддержанных команд не подтверждает ни один вид задания.
+    const jobs=r.jobMethods??[];
+    if(!Array.isArray(jobs)||jobs.some(m=>!["app.focus","chat.open"].includes(m))||new Set(jobs).size!==jobs.length)
+      throw new BridgeError("UNAVAILABLE");
+    return selectTools(policy,r.methods,jobs);
   }
   async function handle(msg){
     const id=validId(msg?.id)?msg.id:null;

@@ -25,6 +25,7 @@ test("реальный worker: локальный сервис, нативное
   const call=(action,params={})=>new Promise(resolve=>{const id=++seq;waiting.set(id,resolve);w.postMessage({kind:"invoke",id,action,params});});
   await ready;
   assert.equal((await call("overview")).result.state,"paused");
+  assert.deepEqual((await call("permissions")).result.jobMethods,["app.focus"]);
   const text=JSON.stringify({version:2,id:"wf",trigger:{type:"manual"},variables:[],steps:[{id:"a",type:"action",method:"app.focus",params:{}}]});
   assert.equal((await call("saveDefinition",{text,expectedDigest:null})).ok,true);
   assert.equal((await call("arm",{interval:1000})).ok,true);

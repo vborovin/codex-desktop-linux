@@ -33,7 +33,8 @@ function createOwnerConsole({guard,dispatch,runtime,control,confirm,externalGran
       let result;
       if(action==="permissions"){
         if(!exact(params,[]))fail("INVALID_PARAMS");
-        result={externalEnabled,grants:[...grants],approval:"native-dialog",changes:"reopen-session"};
+        const capabilities=await rpc("bridge.capabilities");
+        result={externalEnabled,grants:[...grants],jobMethods:capabilities.jobMethods??[],approval:"native-dialog",changes:"reopen-session"};
       }else if(action==="newRequest"){
         if(!exact(params,[]))fail("INVALID_PARAMS");
         result={requestId:randomUUID()};

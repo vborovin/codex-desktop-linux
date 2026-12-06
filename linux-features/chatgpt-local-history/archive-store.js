@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const os = require("node:os");
+const { isDeepStrictEqual } = require("node:util");
 const m = require("./archive-model.js");
 
 const uid = process.getuid();
@@ -131,7 +132,11 @@ class ArchiveStore {
   // Читатель не создает каталогов и не восстанавливает индекс автоматически.
   // Все пути ниже корня проверяются так же, как при записи.
   readAccount(identity) {
-    const key = m.identityKey(identity);
+    return this.readAccountByKey(m.identityKey(identity));
+  }
+
+  readAccountByKey(key) {
+    if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ACCOUNT_KEY");
     const account = path.join(this.root, "v1", "accounts", key);
     const parts = account.slice(1).split(path.sep);
     let current = path.sep;
@@ -290,6 +295,73 @@ class ArchiveStore {
       const index = this.rebuild(context, assertCurrent);
       return { conversations: Object.keys(index.conversations).length, projects: Object.keys(index.projects).length };
     });
+  }
+
+  // Проверка без записи, только для остановленного приложения.
+  // Не захватывает и не удаляет lock, не чинит небезопасные файлы.
+  inspectDerived(accountKey, progress = () => {}) {
+    const context = this.readAccountByKey(accountKey);
+    if (!context) m.fail("ACCOUNT_NOT_FOUND");
+    const lock = path.join(context.account, ".writer.lock");
+    const check = () => { if (lstat(lock)) m.fail("ARCHIVE_BUSY"); };
+    const privateDirectory = dir => {
+      const st = lstat(dir);
+      if (!st || !st.isDirectory() || st.uid !== uid || (st.mode & 0o777) !== privateDir) m.fail("UNSAFE_DIRECTORY");
+    };
+    check();
+    const indexPath = path.join(context.account, "index.json");
+    const before = readFile(indexPath);
+    const index = this.readIndex(context);
+    const result = { healthy: false, indexState: index ? "present" : before ? "invalid" : "missing",
+      conversations: 0, projects: 0, incompleteDirectories: 0, missingIndexEntries: 0,
+      mismatchedIndexEntries: 0, orphanIndexEntries: 0, missingMetadata: 0,
+      mismatchedMetadata: 0, missingMarkdown: 0, mismatchedMarkdown: 0 };
+    const remaining = { conversations: new Set(Object.keys(index?.conversations ?? {})),
+      projects: new Set(Object.keys(index?.projects ?? {})) };
+    function compareIndex(kind, key, expected) {
+      remaining[kind].delete(key);
+      const table = index?.[kind];
+      if (!table || !Object.hasOwn(table, key)) result.missingIndexEntries++;
+      else if (!isDeepStrictEqual(table[key], expected)) result.mismatchedIndexEntries++;
+    }
+    let processed=0;
+    for (const kind of ["conversations", "projects"]) {
+      const dir = path.join(context.account, kind);
+      privateDirectory(dir);
+      for (const key of fs.readdirSync(dir).sort()) {
+        check();
+        if (!/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ARCHIVE_ENTRY");
+        const entry = path.join(dir,key);
+        privateDirectory(entry);
+        const bytes=readFile(path.join(entry,kind==="conversations"?"conversation.json":"project.json"));
+        if (!bytes) { result.incompleteDirectories++; continue; }
+        if (kind==="conversations") {
+          const snapshot=m.validateSnapshot(parse(bytes),context.key,key),digest=m.hash(bytes);
+          const expected={schemaVersion:m.SCHEMA_VERSION,conversationId:snapshot.conversationId,
+            projectId:snapshot.projectId,title:m.titleText(snapshot.payload.title),capturedAt:snapshot.capturedAt,
+            revision:snapshot.revision,canonicalSha256:digest};
+          result.conversations++;compareIndex(kind,key,expected);
+          const meta=readFile(path.join(entry,"metadata.json"));
+          if(!meta)result.missingMetadata++;
+          else { let equal=false;try{equal=isDeepStrictEqual(parse(meta),expected);}catch{} if(!equal)result.mismatchedMetadata++; }
+          const md=readFile(path.join(entry,"conversation.md"));
+          if(!md)result.missingMarkdown++;
+          else if(!md.equals(Buffer.from(m.renderMarkdown(snapshot,digest))))result.mismatchedMarkdown++;
+        } else {
+          const project=parse(bytes);
+          if(!m.record(project)||project.schemaVersion!==m.SCHEMA_VERSION||
+            project.identityKey!==context.key||m.hash(m.id(project.projectId))!==key)m.fail("INVALID_PROJECT");
+          result.projects++;compareIndex(kind,key,project);
+        }
+        if(++processed%50===0)progress(processed);
+      }
+    }
+    result.orphanIndexEntries=remaining.conversations.size+remaining.projects.size;
+    check();const after=readFile(indexPath);check();
+    if(Boolean(before)!==Boolean(after)||(before&&!before.equals(after)))m.fail("ARCHIVE_CHANGED");
+    result.healthy=result.indexState==="present"&&["incompleteDirectories","missingIndexEntries","mismatchedIndexEntries",
+      "orphanIndexEntries","missingMetadata","mismatchedMetadata","missingMarkdown","mismatchedMarkdown"].every(k=>result[k]===0);
+    return result;
   }
 
   // Явная локальная операция для владельца файлов. Не принимает облачные

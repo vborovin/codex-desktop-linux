@@ -219,7 +219,7 @@ function createAutomationCenter(React){
         row(btn("Сначала",()=>changePage(0),busy||offset===0),btn("Следующая страница",()=>changePage(p.cursor),busy||!p?.hasMore))),
       data?.tab===tab&&tab==="permissions"&&permissions&&card("Внешние агенты",
         permissions.externalEnabled?"Локальный RPC включен":"Внешний RPC отключен",
-        ...permissions.grants.map(g=>code(g)),small("MCP дополнительно ограничен флагами процесса. Изменение grants требует закрытия и нового подтверждения сессии."),
+        ...permissions.grants.map(g=>code(g)),small("Поддержанные задания текущего исполнителя: "+((permissions.jobMethods??[]).join(", ")||"нет")),small("MCP дополнительно ограничен флагами процесса. Изменение grants требует закрытия и нового подтверждения сессии."),
         small("Approval доступен только через доверенный диалог владельца. Токены, пути и секреты не показываются.")),
       detail&&card(detail.isRun?"Шаги запуска":"Детали задания",row(btn("Закрыть",()=>setDetail(null),busy),
         btn("Обновить детали",()=>showDetail(detail.value.id,detail.isRun),busy)),

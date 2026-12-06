@@ -30,7 +30,7 @@ const safe=(e,allowed,fallback)=>allowed.has(e?.code)?e.code:fallback;
 // Доверенный владелец подтверждает конфигурацию и grants до вызова. Это не Electron adapter.
 // Внешний каталог намеренно не содержит прямых UI-команд, arm, tick или runNext.
 async function openAutomationService({enabled=false,root,principal,definitions,sources=[],grants=["bridge.read"],
-  guard,watchRevoke,authorize,execute,clock=Date.now,serve=false,runtimeDir,audit,retention,ownerUi}={}){
+  guard,watchRevoke,authorize,execute,jobMethods=["app.focus"],clock=Date.now,serve=false,runtimeDir,audit,retention,ownerUi}={}){
   if(enabled!==true)fail("PERMISSION_DENIED");
   if(process.platform!=="linux"||typeof root!=="string"||!path.isAbsolute(root)||!key(principal?.accountId)||!key(principal?.userId)||
       !Array.isArray(sources)||sources.length>MAX_SOURCES||!Array.isArray(grants)||!grants.length||
@@ -48,6 +48,8 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
   const confirmOwner=ownerUi?.confirm;
   const configs=copy(sources),registrations=configs.map(sourceRegistration);
   if(new Set(registrations.map(s=>s.id)).size!==registrations.length)fail("INVALID_PARAMS");
+  if(!Array.isArray(jobMethods)||jobMethods.some(m=>!["app.focus","chat.open"].includes(m))||new Set(jobMethods).size!==jobMethods.length)fail("INVALID_PARAMS");
+  const supported=Object.freeze([...jobMethods]);
   const approved=[...grants],allowed=new Set(approved);
   const identity=Object.freeze({accountId:principal.accountId,userId:principal.userId});
   const owner=hash(JSON.stringify([identity.accountId,identity.userId]));
@@ -78,7 +80,7 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
   function commandAllowed(command,who){
     sessionGuard();
     if(who?.accountId!==identity.accountId||who?.userId!==identity.userId||
-        !allowed.has("ui.navigate")||!["app.focus","chat.open"].includes(command?.method))return false;
+        !allowed.has("ui.navigate")||!supported.includes(command?.method))return false;
     return authorize(copy(command),identity)===true;
   }
   async function runCommand(command,{signal,principal:who}){
@@ -221,11 +223,11 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
       ...jobHandlers({jobs,guard:sessionGuard}),
       ...workflowHandlers({runtime,guard:sessionGuard})
     };
-    const dispatcher=createDispatcher({grants:approved,audit,handlers});
+    const dispatcher=createDispatcher({grants:approved,audit,handlers,jobMethods:supported});
     if(confirmOwner){
       const {createOwnerConsole}=require("./owner-console.js");
-      const local=createDispatcher({grants:["bridge.read","jobs.read","jobs.write","workflow.read","workflow.manage","workflow.run"],
-        audit,handlers});
+      const local=createDispatcher({grants:["bridge.read","jobs.read","jobs.write","workflow.read","workflow.manage","workflow.run",...(allowed.has("ui.navigate")?["ui.navigate"]:[])],
+        audit,handlers,jobMethods:supported});
       consoleOwner=createOwnerConsole({guard:sessionGuard,dispatch:local.dispatch,runtime,
         control:{arm,pause,startPolling,status:diagnostics},confirm:confirmOwner,externalGrants:approved,externalEnabled:serve});
     }

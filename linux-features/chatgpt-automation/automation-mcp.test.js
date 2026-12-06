@@ -13,14 +13,14 @@ const list=s=>s.handle(msg(2,"tools/list"));
 const call=(s,name,args={})=>s.handle(msg(3,"tools/call",{name,arguments:args}));
 const payload=r=>JSON.parse(r.result.content[0].text);
 function fixture(groups=["read"]){
-  const calls=[];let available=[...methods],failure=null;
+  const calls=[];let available=[...methods],failure=null,jobMethods=["app.focus","chat.open"];
   const invoke=async(method,params)=>{
     calls.push({method,params});
-    if(method==="bridge.capabilities")return {protocol:1,methods:available};
+    if(method==="bridge.capabilities")return {protocol:1,methods:available,...(jobMethods===undefined?{}:{jobMethods})};
     if(failure)throw Object.assign(Error("PRIVATE VALUE"),{code:failure});
     return {ok:true};
   };
-  return {s:createMcpSession({invoke,groups}),calls,setMethods:m=>{available=m;},fail:c=>{failure=c;}};
+  return {s:createMcpSession({invoke,groups}),calls,setMethods:m=>{available=m;},setJobs:m=>{jobMethods=m;},fail:c=>{failure=c;}};
 }
 test("инициализация MCP, согласование версии и обязательное уведомление",async()=>{
   const {s,calls}=fixture();
@@ -110,7 +110,9 @@ test("реальный Unix socket: MCP не исполняет задания �
     serve:true,runtimeDir:root,grants:["bridge.read","ui.navigate","jobs.read","jobs.write"]});
   let service=await start();t.after(async()=>{await service.close();fs.rmSync(root,{recursive:true,force:true});});
   const s=createMcpSession({invoke:bindClient({root}),groups:["read","jobs"]});await ready(s);
-  assert.ok((await list(s)).result.tools.some(t=>t.name==="job_focus"));
+  const listed=(await list(s)).result.tools;
+  assert.ok(listed.some(t=>t.name==="job_focus"));
+  assert.ok(!listed.some(t=>t.name==="job_open_chat"));
   const r=payload(await call(s,"job_focus",{idempotencyKey:"req"}));assert.equal(r.state,"queued");assert.equal(calls,0);
   service.arm();await service.tick();assert.equal(calls,1);
   assert.equal(payload(await call(s,"job_status",{id:r.id})).state,"succeeded");
@@ -118,4 +120,17 @@ test("реальный Unix socket: MCP не исполняет задания �
   const unavailable=await list(s);
   assert.deepEqual(unavailable,{jsonrpc:"2.0",id:2,error:{code:-32000,message:"BRIDGE_UNAVAILABLE"}});
   assert.equal(calls,1);
+});
+
+test("MCP: виды заданий пересекаются с каталогом host, старый host не подтверждает поддержку",async()=>{
+  const f=fixture(["read","jobs"]);f.setJobs(["app.focus"]);await ready(f.s);
+  const names=(await list(f.s)).result.tools.map(t=>t.name);
+  assert.ok(names.includes("job_focus"));assert.ok(!names.includes("job_open_chat"));
+  assert.equal((await call(f.s,"job_open_chat",{idempotencyKey:"key",conversationId:"chat"})).error.code,-32602);
+  f.setJobs([]);assert.equal((await call(f.s,"job_focus",{idempotencyKey:"key"})).error.code,-32602);
+  f.setJobs(["app.focus","chat.open"]);assert.ok(!(await list(f.s)).result.tools.some(t=>t.name==="job_open_chat"));
+  const old=fixture(["read","jobs"]);old.setJobs(undefined);await ready(old.s);
+  assert.ok(!(await list(old.s)).result.tools.some(t=>["job_open_chat","job_focus"].includes(t.name)));
+  const bad=fixture(["read","jobs"]);bad.setJobs(["app.focus","unknown"]);await ready(bad.s);
+  assert.deepEqual((await list(bad.s)).error,{code:-32000,message:"UNAVAILABLE"});
 });

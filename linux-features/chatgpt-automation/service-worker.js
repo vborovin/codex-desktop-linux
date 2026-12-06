@@ -56,7 +56,7 @@ async function workerMain({parentPort,workerData}){
     guard();privateRoot(workerData.root);guard();
     service=await openAutomationService({enabled:true,root:workerData.root,principal:workerData.principal,
       grants:workerData.grants,serve:workerData.serve,runtimeDir:workerData.runtimeDir,
-      retention:{},sources:[],guard,watchRevoke:fn=>{watcher=fn;return()=>{watcher=null;};},
+      retention:{},sources:[],jobMethods:["app.focus"],guard,watchRevoke:fn=>{watcher=fn;return()=>{watcher=null;};},
       authorize:c=>c?.method==="app.focus",
       execute:(c,{signal})=>{if(c.method!=="app.focus")throw new BridgeError("PERMISSION_DENIED");return ask("focus",null,signal);},
       ownerUi:{confirm:info=>ask("confirm",info)}});

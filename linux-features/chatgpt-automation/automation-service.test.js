@@ -144,3 +144,13 @@ test("старый Scheduler блокирует параллельный дра�
   assert.throws(()=>s.archiveCompleted({before:100001}),{code:"LEGACY_SCHEDULER_BUSY"});
   fs.unlinkSync(legacy);assert.deepEqual(s.archiveCompleted({before:100001}).retiredIds,[]);
 });
+
+test("capabilities: поддержка задания не равна grants, неподдержанное задание отклоняется",linux,async t=>{
+  const f=fixture(t),s=await f.start({jobMethods:["app.focus"]});
+  assert.deepEqual((await rpc(s,"bridge.capabilities")).jobMethods,["app.focus"]);
+  await assert.rejects(rpc(s,"job.submit",{idempotencyKey:"open",method:"chat.open",params:{conversationId:"chat"}}),{code:"PERMISSION_DENIED"});
+  assert.equal(f.calls(),0);await s.close();
+  const k=await f.start({jobMethods:["app.focus","chat.open"],grants:["bridge.read","jobs.write"]});
+  assert.deepEqual((await rpc(k,"bridge.capabilities")).jobMethods,[]);
+  await assert.rejects(rpc(k,"job.submit",{idempotencyKey:"focus",method:"app.focus",params:{}}),{code:"PERMISSION_DENIED"});
+});

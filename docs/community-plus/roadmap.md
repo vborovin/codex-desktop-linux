@@ -92,7 +92,7 @@ A06 остается отложенным. Приемка A02b и автомат
 ## Q. Качество и приемка Community Plus
 
 - [x] Q01: [архитектурный аудит](architecture-audit-q01.md) на базе 210bb3a. 14 замечаний, из них 5 P0 gates. Статический обзор, без изменения рабочего кода и без полного прогона.
-- [ ] Q02: добавлен отдельный Community Node CI для push в feature/automation-bridge. Используется штатный полный Node runner. Первый фактический запуск и устранение регрессий остаются открытыми.
+- [x] Q02: CI рабочей ветки подтвержден на 2b514ce: 2481 тест, 2399 pass, 0 fail, 82 skip ([run 47634294660](https://github.com/vborovin/codex-desktop-linux/actions/runs/47634294660)). Приемка ASAR отдельно.
 - [ ] Q02b: capability mismatch, восстановление производного каталога и recovery runbook.
 - [ ] Q03: профилирование индексов, решение о SQLite, долговременная дедупликация и retention.
 - [ ] Q04: интеграционная приемка актуального ASAR и общие контракты lifecycle/событий/действий. Live-режим gated.
@@ -101,3 +101,5 @@ A06 остается отложенным. Приемка A02b и автомат
 Q02a: [.github/workflows/community-node.yml](../../.github/workflows/community-node.yml) - Ubuntu, Node 24, pinned actions как в upstream CI, contents: read, checkout без сохранения credentials, отмена устаревшего запуска той же ветки. Без секретов, установки приложения, Rust/Nix и изменения main. Проверяются все отслеживаемые JS и тесты, штатный watchdog и отсутствие мусора в TMPDIR. Пропущенные upstream fixtures не считаются приемкой ASAR. Локальный эквивалент: `bash scripts/ci/run-node-checks.sh all`.
 
 Q02.1: первый CI на 46848af ([run 47632568913](https://github.com/vborovin/codex-desktop-linux/actions/runs/47632568913)): 2479 тестов, 2393 pass, 4 fail, 82 skip. Исправлены три причины: композиция main-патчей с сохранением маркеров и проверки канала, передача streamStatus в ручной архив, тест JSON-RPC ошибки MCP (numeric code -32000 и строковый message). Добавлены тесты поврежденного маркера, комбинации History+Workspace и FAILURE. Реальная регрессия после исправлений ожидает повторного CI.
+
+Q02b: каталог jobMethods и локальная диагностика/восстановление производных файлов реализованы; [runbook](recovery-runbook.md). Ожидается CI. UI диагностики и единый recovery host остаются задачами Q04; закрытие lock не автоматизировано.

@@ -99,13 +99,17 @@ const definitions = Object.freeze({
 });
 for (const value of Object.values(definitions)) Object.freeze(value);
 
-function createDispatcher({ handlers = {}, grants = ["bridge.read"], audit = () => {} } = {}) {
+function createDispatcher({ handlers = {}, grants = ["bridge.read"], audit = () => {}, jobMethods } = {}) {
+  if (jobMethods !== undefined && (!Array.isArray(jobMethods) || jobMethods.some(m=>!["app.focus","chat.open"].includes(m)) ||
+      new Set(jobMethods).size!==jobMethods.length)) throw new TypeError("Недопустимый каталог заданий");
+  const supported = jobMethods === undefined ? null : Object.freeze([...jobMethods]);
   const permitted = new Set(grants);
   const routes = new Map();
   let active = false;
   const capabilities = () => [...routes.keys()].filter(name => permitted.has(definitions[name].scope));
   routes.set("bridge.status", () => ({protocol:VERSION, state:"ready", adapter:"core"}));
-  routes.set("bridge.capabilities", () => ({protocol:VERSION, methods:capabilities()}));
+  routes.set("bridge.capabilities", () => ({protocol:VERSION, methods:capabilities(),
+    ...(supported===null?{}:{jobMethods:capabilities().includes("job.submit")&&permitted.has("ui.navigate")?[...supported]:[]})}));
   for (const [name, handler] of Object.entries(handlers)) {
     if (!own(definitions,name) || routes.has(name) || typeof handler !== "function")
       throw new TypeError("Недопустимый обработчик");
@@ -120,6 +124,7 @@ function createDispatcher({ handlers = {}, grants = ["bridge.read"], audit = () 
       const def = definitions[method];
       if (!permitted.has(def.scope)) fail("PERMISSION_DENIED");
       if (!def.validate(params)) fail("INVALID_PARAMS");
+      if (method==="job.submit"&&supported!==null&&(!permitted.has("ui.navigate")||!supported.includes(params.method))) fail("PERMISSION_DENIED");
       if (signal?.aborted) fail("CANCELLED");
       if (active) fail("BUSY");
       active = acquired = true;
