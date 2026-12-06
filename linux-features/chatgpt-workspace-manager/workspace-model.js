@@ -4,6 +4,7 @@ const {ownerKey,TRANSPORT}=require("./conversation-state.js");
 const {statusId,plainText}=require("./status-catalog.js");
 const policy=require("./workspace-policy.js");
 const continuation=require("./continuation.js");
+const events=require("./workspace-events.js");
 const LIMITS=Object.freeze({chats:10000,threads:1000,folders:2000,projects:2000,depth:16,bytes:32*1024*1024,batch:500,page:50});
 const copy=v=>JSON.parse(JSON.stringify(v));
 const fail=m.fail,rec=m.record,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -47,7 +48,9 @@ function projection(p,owner){
     p.freshness==="observed"&&p.transport!=="completed"))fail("INVALID_PROJECTION");
 }
 function validate(s,owner){
-  if(!(exact(s,["owner","revision","folders","projects","chats","threads"])||(exact(s,["owner","revision","folders","projects","chats","threads","policies"])||exact(s,["owner","revision","folders","projects","chats","threads","policies","capsules"])&&Array.isArray(s.capsules))&&Array.isArray(s.policies))||s.owner!==owner||!hex(owner)||!rev(s.revision))fail("INVALID_INDEX");
+  if(!rec(s))fail("INVALID_INDEX");
+  const {events:optionalEvents,...core}=s;
+  if(!(exact(core,["owner","revision","folders","projects","chats","threads"])||(exact(core,["owner","revision","folders","projects","chats","threads","policies"])||exact(core,["owner","revision","folders","projects","chats","threads","policies","capsules"])&&Array.isArray(s.capsules))&&Array.isArray(s.policies))||s.owner!==owner||!hex(owner)||!rev(s.revision))fail("INVALID_INDEX");
   const folders=unique(s.folders,"id",LIMITS.folders),projects=unique(s.projects,"cloudProjectId",LIMITS.projects),
     chats=unique(s.chats,"id",LIMITS.chats),threads=unique(s.threads,"id",LIMITS.threads);
   const folder=v=>v===null||folders.has(v);
@@ -76,7 +79,7 @@ function validate(s,owner){
     if(c.override!==null&&(!exact(c.override,["answerKey","status"])||!hex(c.override.answerKey)||
       c.override.answerKey!==c.projection?.answer?.key||(!statusId(c.override.status)||c.override.status==="unclassified")))fail("INVALID_OVERRIDE");
   }
-  const ix={folders,projects,chats,threads,members};policy.validatePolicies(s,ix);continuation.validate(s,ix);return ix;
+  const ix={folders,projects,chats,threads,members};policy.validatePolicies(s,ix);continuation.validate(s,ix);events.validate(s,ix);return ix;
 }
 function bump(x){if(x.revision===Number.MAX_SAFE_INTEGER)fail("REVISION_LIMIT");x.revision++;}
 function apply(s,owner,commands,expectedRevision){
@@ -87,26 +90,33 @@ function apply(s,owner,commands,expectedRevision){
   const add=(map,list,k,x,limit)=>{if(map.has(k))fail("ALREADY_EXISTS");if(list.length>=limit)fail("INDEX_LIMIT");map.set(k,x);list.push(x);};
   const expect=(c,keys)=>{if(!exact(c,["type",...keys]))fail("INVALID_COMMAND");};
   const parent=v=>{if(v!==null&&!ix.folders.has(v))fail("INVALID_FOLDER");};
-  let changed=false;
-  for(const c of commands){
-    if(!rec(c))fail("INVALID_COMMAND");
-    switch(c.type){
-      case "ingest":{
-        expect(c,["projection"]);const p=c.projection;projection(p,owner);const k=chatKey(owner,p.conversationId),old=ix.chats.get(k);
+  function ingestProjection(p){projection(p,owner);const k=chatKey(owner,p.conversationId),old=ix.chats.get(k);
         if(!old){add(ix.chats,d.chats,k,{id:k,conversationId:p.conversationId,cloudProjectId:p.projectId,folderId:null,title:p.title,
-          availability:p.freshness==="observed"?"available":"unknown",projection:copy(p),visibility:"normal",pinned:false,lastSeenAnswerKey:null,override:null,revision:0},LIMITS.chats);changed=true;break;}
+          availability:p.freshness==="observed"?"available":"unknown",projection:copy(p),visibility:"normal",pinned:false,lastSeenAnswerKey:null,override:null,revision:0},LIMITS.chats);return true;}
         const prior=old.projection;
         // Время записи архива не является временем живого turn.
         // Архив не вытесняет observed даже при более позднем capturedAt.
         if(prior&&(Date.parse(p.observedAt)<Date.parse(prior.observedAt)||
-          p.freshness==="archive_only"&&prior.freshness==="observed"))break;
+          p.freshness==="archive_only"&&prior.freshness==="observed"))return false;
         const availability=p.freshness==="observed"?"available":old.availability==="unavailable"?"unavailable":"unknown";
-        if(prior&&JSON.stringify(prior)===JSON.stringify(p)&&old.availability===availability)break;
+        if(prior&&JSON.stringify(prior)===JSON.stringify(p)&&old.availability===availability)return false;
         if(prior&&p.freshness===prior.freshness&&Date.parse(p.observedAt)===Date.parse(prior.observedAt)&&
           JSON.stringify(prior)!==JSON.stringify(p))fail("OBSERVATION_CONFLICT");
         old.projection=copy(p);old.cloudProjectId=p.projectId;old.title=p.title;old.availability=availability;
-        if(old.override?.answerKey!==p.answer?.key)old.override=null;bump(old);changed=true;break;
-      }
+        if(old.override?.answerKey!==p.answer?.key)old.override=null;bump(old);return true;
+  }
+  let changed=false;
+  for(const c of commands){
+    if(!rec(c))fail("INVALID_COMMAND");
+    switch(c.type){
+      case "ingest":
+        expect(c,["projection"]);if(ingestProjection(c.projection))changed=true;break;
+      case "workspace_observe":
+        expect(c,["threadId","epoch","sequence","mode","projection"]);
+        projection(c.projection,owner);
+        if(events.observe(d,ix,c,ingestProjection,(chat,thread)=>policy.makeResolver(d,ix).forChat(chat,thread)))changed=true;break;
+      case "workspace_event_ack":
+        expect(c,["receipt"]);events.ack(d,c.receipt);changed=true;break;
       case "reclassify":{
         expect(c,["projection"]);const p=c.projection;projection(p,owner);const old=ix.chats.get(chatKey(owner,p.conversationId)),prior=old?.projection;
         if(!prior||prior.freshness!=="archive_only"||p.freshness!=="archive_only"||
@@ -312,4 +322,6 @@ function capsuleDetail(s,threadId,id){
   validate(s,s.owner);const x=(s.capsules??[]).find(x=>x.threadId===threadId&&x.id===id);
   if(!x)fail("NOT_FOUND");return copy({capsule:x,prompt:x.state==="linked"?continuation.prompt(x):null});
 }
-module.exports={LIMITS,ownerKey,chatKey,initial,validate,apply,page,detail,settings,archiveContexts,statusOptions,continuationView,continuationTarget,capsuleDetail};
+function eventOutbox(s){validate(s,s.owner);return events.outbox(s);}
+function inspectEvent(s,event){const ix=validate(s,s.owner),r=policy.makeResolver(s,ix);return events.inspect(s,ix,event,(c,t)=>r.forChat(c,t));}
+module.exports={LIMITS,ownerKey,chatKey,initial,validate,apply,page,detail,settings,archiveContexts,statusOptions,continuationView,continuationTarget,capsuleDetail,eventOutbox,inspectEvent};
