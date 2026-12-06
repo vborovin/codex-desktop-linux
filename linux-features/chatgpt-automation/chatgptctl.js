@@ -74,8 +74,9 @@ function decodeResponse(bytes,id){
   }catch{fail("INVALID_RESPONSE",4);}
   fail(r.error.code,r.error.code==="TIMEOUT"?6:5);
 }
-async function call({root=process.env.XDG_RUNTIME_DIR,instance,method,params,timeout=15000}){
+async function call({root=process.env.XDG_RUNTIME_DIR,instance,method,params,timeout=15000,expectedTokenHash}){
   const ep=select(root,instance),token=readToken(ep.tokenPath),id=randomUUID();
+  if(expectedTokenHash!==undefined&&createHash("sha256").update(token).digest("hex")!==expectedTokenHash)fail("INSTANCE_CHANGED",3);
   if(!Number.isInteger(timeout)||timeout<50||timeout>65000)fail("INVALID_TIMEOUT");
   const bytes=Buffer.from(JSON.stringify({v:VERSION,id,token,method,params}));
   if(bytes.length>MAX_REQUEST)fail("INVALID_REQUEST");
@@ -91,6 +92,11 @@ async function call({root=process.env.XDG_RUNTIME_DIR,instance,method,params,tim
     socket.on("error",()=>finish(new CliError(sent?"OUTCOME_UNKNOWN":"BRIDGE_UNAVAILABLE",sent?6:3)));
     socket.on("close",()=>{if(!settled)finish(new CliError(sent?"OUTCOME_UNKNOWN":"BRIDGE_UNAVAILABLE",sent?6:3));});
   });
+}
+// Привязка на весь lifetime внешнего клиента. Смена токена или экземпляра требует переподключения.
+function bindClient({root=process.env.XDG_RUNTIME_DIR,instance,timeout=15000}={}){
+  const ep=select(root,instance),expectedTokenHash=createHash("sha256").update(readToken(ep.tokenPath)).digest("hex");
+  return (method,params)=>call({root,instance:ep.name,expectedTokenHash,timeout,method,params});
 }
 const HELP=`chatgptctl [--json] [--instance NAME] [--timeout MS] COMMAND
   instances | status | capabilities | focus
@@ -196,4 +202,4 @@ async function main(argv,{input=process.stdin,out=process.stdout,err=process.std
     err.write(json?JSON.stringify({error:{code:error.code}})+"\n":error.code+"\n");return error.exit;}
 }
 if(require.main===module)main(process.argv.slice(2)).then(code=>{process.exitCode=code;});
-module.exports={discover,select,call,parseArgs,main};
+module.exports={discover,select,call,bindClient,parseArgs,main};
