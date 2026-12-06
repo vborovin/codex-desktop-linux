@@ -16,7 +16,7 @@ function approvalLabels(definition){
 // Только доверенный владелец связывает runtime и guard одного principal.
 // Выдача workflow.approve означает полномочия подтверждать действия, а не доказательство присутствия человека.
 function workflowHandlers({runtime,guard}={}){
-  if(typeof guard!=="function"||!["snapshot","status","definition","importDefinition","removeDefinition","enable","start","stop","approve"]
+  if(typeof guard!=="function"||!["snapshot","status","definition","importDefinition","removeDefinition","enable","start","stop","approve","history"]
     .every(k=>typeof runtime?.[k]==="function"))throw TypeError("Требуется связанный runtime");
   function operation(fn){return (params,{signal})=>{
     try{
@@ -47,6 +47,7 @@ function workflowHandlers({runtime,guard}={}){
       const all=runtime.snapshot().runs,items=all.slice(offset,offset+limit).map(runSummary);
       return {items,total:all.length,nextOffset:offset+items.length<all.length?offset+items.length:null};
     }),
+    "workflow.history":operation(({offset,limit})=>{const p=runtime.history(offset,limit);return {...p,items:p.items.map(runSummary)};}),
     "workflow.run.status":operation(p=>detail(runtime.status(p.id))),
     "workflow.import":operation(p=>runtime.importDefinition(p.text,p.expectedDigest)),
     "workflow.remove":operation(p=>runtime.removeDefinition(p.id,p.expectedDigest)),

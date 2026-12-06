@@ -98,8 +98,8 @@ const HELP=`chatgptctl [--json] [--instance NAME] [--timeout MS] COMMAND
   chat open ID | chat draft ID (текст через stdin)
   jobs submit KEY focus | jobs submit KEY open ID
   jobs status ID | jobs result ID | jobs cancel ID
-  jobs list [OFFSET [LIMIT]] | jobs events [AFTER [LIMIT]]
-  workflow status | workflow list | workflow runs [OFFSET [LIMIT]]
+  jobs list [OFFSET [LIMIT]] | jobs history [OFFSET [LIMIT]] | jobs events [AFTER [LIMIT]]
+  workflow status | workflow list | workflow runs [OFFSET [LIMIT]] | workflow history [OFFSET [LIMIT]]
   workflow import [EXPECTED_DIGEST] (JSON через stdin)
   workflow export ID | workflow remove ID EXPECTED_DIGEST
   workflow enable ID | workflow disable ID
@@ -130,16 +130,16 @@ function parseArgs(argv){
     if(sub==="submit"){
       if(rest.length===2&&rest[1]==="focus")return cmd("job.submit",{idempotencyKey:valid(rest[0]),method:"app.focus",params:{}});
       if(rest.length===3&&rest[1]==="open")return cmd("job.submit",{idempotencyKey:valid(rest[0]),method:"chat.open",params:{conversationId:valid(rest[2])}});}
-    if(["list","events"].includes(sub)&&rest.length<=2){const max=sub==="list"?50:100;
+    if(["list","history","events"].includes(sub)&&rest.length<=2){const max=sub==="events"?100:50;
       const limit=integer(rest[1]??String(max),max);if(!limit)fail("INVALID_ARGUMENT");
-      return cmd("job."+sub,{[sub==="list"?"offset":"after"]:integer(rest[0]??"0",Number.MAX_SAFE_INTEGER),limit});}
+      return cmd("job."+sub,{[sub==="events"?"after":"offset"]:integer(rest[0]??"0",Number.MAX_SAFE_INTEGER),limit});}
   }
   if(group==="workflow"){
     const digest=s=>{if(typeof s!=="string"||!/^[0-9a-f]{64}$/.test(s))fail("INVALID_ARGUMENT");return s;};
     if(["status","list"].includes(sub)&&!rest.length)return cmd("workflow."+sub);
-    if(sub==="runs"&&rest.length<=2){
+    if(["runs","history"].includes(sub)&&rest.length<=2){
       const limit=integer(rest[1]??"32",32);if(!limit)fail("INVALID_ARGUMENT");
-      return cmd("workflow.runs",{offset:integer(rest[0]??"0",Number.MAX_SAFE_INTEGER),limit});
+      return cmd("workflow."+sub,{offset:integer(rest[0]??"0",Number.MAX_SAFE_INTEGER),limit});
     }
     if(sub==="import"&&rest.length<=1)return {...cmd("workflow.import",{expectedDigest:rest.length?digest(rest[0]):null}),stdin:"workflow"};
     if(sub==="export"&&rest.length===1)return {...cmd("workflow.export",{id:valid(rest[0]),offset:0,limit:4096}),exportWorkflow:true};

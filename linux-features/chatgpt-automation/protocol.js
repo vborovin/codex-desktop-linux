@@ -23,7 +23,7 @@ const CODES = new Set(["INVALID_REQUEST", "UNSUPPORTED_VERSION", "UNAUTHORIZED",
   "INVALID_WORKFLOW", "WORKFLOW_LIMIT", "INVALID_WORKFLOW_CONFIG", "WORKFLOW_EXISTS", "WORKFLOW_IN_USE",
   "WORKFLOW_NOT_FOUND", "RUN_NOT_FOUND", "WORKFLOW_DEFINITION_CHANGED", "WORKFLOW_DEFINITIONS_REQUIRED",
   "WORKFLOW_STORE_FULL", "WORKFLOW_BUSY", "WORKFLOW_PAUSED", "WORKFLOW_UNAVAILABLE", "WORKFLOW_SLOT_CONFLICT",
-  "INVALID_TRIGGER", "INVALID_APPROVAL", "APPROVAL_NOT_PENDING", "CALENDAR_SEARCH_LIMIT", "INVALID_CLOCK"]);
+  "INVALID_TRIGGER", "INVALID_APPROVAL", "APPROVAL_NOT_PENDING", "CALENDAR_SEARCH_LIMIT", "INVALID_CLOCK", "ARCHIVE_FULL", "ARCHIVE_REQUIRED", "ARCHIVE_UNAVAILABLE", "INVALID_ARCHIVE", "INVALID_RETENTION", "RUN_RETIRED"]);
 
 function errorCode(error) {
   return error instanceof BridgeError && CODES.has(error.code) ? error.code : "INTERNAL_ERROR";
@@ -81,11 +81,13 @@ const definitions = Object.freeze({
   "job.status": {scope:"jobs.read", validate:jobId},
   "job.result": {scope:"jobs.read", validate:jobId},
   "job.list": {scope:"jobs.read", validate:p=>page(p,"offset",50)},
+  "job.history": {scope:"jobs.read", validate:p=>page(p,"offset",50)},
   "job.events": {scope:"jobs.read", validate:p=>page(p,"after",100)},
   "workflow.status": {scope:"workflow.read",validate:empty},
   "workflow.list": {scope:"workflow.read",validate:empty},
   "workflow.export": {scope:"workflow.read",validate:workflowExport},
   "workflow.runs": {scope:"workflow.read",validate:p=>page(p,"offset",32)},
+  "workflow.history": {scope:"workflow.read",validate:p=>page(p,"offset",32)},
   "workflow.run.status": {scope:"workflow.read",validate:jobId},
   "workflow.import": {scope:"workflow.manage",validate:workflowImport},
   "workflow.remove": {scope:"workflow.manage",validate:p=>exact(p,["id","expectedDigest"])&&jobKey(p.id)&&digest(p.expectedDigest)},

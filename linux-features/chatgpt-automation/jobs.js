@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
+const {openArchive}=require("./archive.js");
 
 const MAX_JOBS = 256, MAX_EVENTS = 512, MAX_RETIRED = 1024, MAX_BYTES = 1024 * 1024;
 const RETIRABLE = new Set(["succeeded", "failed", "cancelled"]);
@@ -29,7 +30,10 @@ function validResult(method, value) {
   const field = method === "app.focus" ? "requested" : "accepted";
   return exact(value, [field]) && value[field] === true;
 }
-function validate(data) {
+const receiptOf=j=>({id:j.id,keyHash:hash(j.key),commandHash:hash(JSON.stringify(command(j.method,j.params))),state:j.state,updatedAt:j.updatedAt});
+const validReceipt=r=>exact(r,["id","keyHash","commandHash","state","updatedAt"])&&key(r.id)&&
+  typeof r.keyHash==="string"&&HEX.test(r.keyHash)&&typeof r.commandHash==="string"&&HEX.test(r.commandHash)&&RETIRABLE.has(r.state)&&number(r.updatedAt);
+function validate(data,archive) {
   const bad = () => fail("INVALID_JOB_STORE");
   if (!exact(data,["seq","jobs","events","retired"]) || !number(data.seq) || !Array.isArray(data.jobs) ||
       data.jobs.length > MAX_JOBS || !Array.isArray(data.events) || data.events.length > MAX_EVENTS ||
@@ -56,7 +60,7 @@ function validate(data) {
   let seq = data.seq - data.events.length;
   if (seq < 0 || data.events.length !== Math.min(data.seq,MAX_EVENTS)) bad();
   for (const e of data.events) {
-    if (!exact(e,["seq","id","type","at"]) || e.seq !== ++seq || !ids.has(e.id) || !number(e.at) ||
+    if (!exact(e,["seq","id","type","at"]) || e.seq !== ++seq || (!ids.has(e.id)&&!archive?.byId(e.id)) || !number(e.at) ||
         !(STATES.has(e.type) || e.type === "cancel_requested")) bad();
   }
   return data;
@@ -67,10 +71,10 @@ function privateDir(dir, create = false) {
   if (!st.isDirectory() || st.uid!==process.getuid() || (st.mode&0o777)!==0o700 || fs.realpathSync(dir)!==dir)
     fail("UNSAFE_JOB_STORE");
 }
-function readState(file, owner) {
+function readState(file, owner, archive) {
   let fd;
   try {fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
-  catch(e){if(e.code==="ENOENT")return {seq:0,jobs:[],events:[],retired:[]};throw e;}
+  catch(e){if(e.code==="ENOENT")return {data:{seq:0,jobs:[],events:[],retired:[]},checkpoint:null};throw e;}
   try {
     const st=fs.fstatSync(fd);
     if(!st.isFile()||st.uid!==process.getuid()||(st.mode&0o777)!==0o600||st.size>MAX_BYTES)fail("UNSAFE_JOB_STORE");
@@ -79,15 +83,21 @@ function readState(file, owner) {
     if(size>MAX_BYTES)fail("INVALID_JOB_STORE");
     let envelope;
     try{envelope=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buf.subarray(0,size)));}catch{fail("INVALID_JOB_STORE");}
-    if(!exact(envelope,["version","owner","data","digest"])||![1,2].includes(envelope.version)||envelope.owner!==owner||
+    const v3=envelope?.version===3;
+    if(v3&&!archive)fail("ARCHIVE_REQUIRED");
+    if(v3&&!envelope.checkpoint)fail("INVALID_ARCHIVE");
+    if(!exact(envelope,v3?["version","owner","data","checkpoint","digest"]:["version","owner","data","digest"])||
+        ![1,2,3].includes(envelope.version)||envelope.owner!==owner||
         !exact(envelope.data,envelope.version===1?["seq","jobs","events"]:["seq","jobs","events","retired"])||
-        envelope.digest!==hash(JSON.stringify(envelope.data)))fail("INVALID_JOB_STORE");
-    return validate(envelope.version===1?{...envelope.data,retired:[]}:envelope.data);
+        envelope.digest!==hash(JSON.stringify(v3?[envelope.data,envelope.checkpoint]:envelope.data)))fail("INVALID_JOB_STORE");
+    return {data:validate(envelope.version===1?{...envelope.data,retired:[]}:envelope.data,archive),checkpoint:v3?envelope.checkpoint:null};
   }finally{fs.closeSync(fd);}
 }
-function writeState(dir,file,owner,data) {
-  validate(data);
-  const text=JSON.stringify({version:2,owner,data,digest:hash(JSON.stringify(data))});
+function writeState(dir,file,owner,data,archive) {
+  validate(data,archive);
+  const checkpoint=archive?.checkpoint();
+  const text=JSON.stringify(archive?{version:3,owner,data,checkpoint,digest:hash(JSON.stringify([data,checkpoint]))}:
+    {version:2,owner,data,digest:hash(JSON.stringify(data))});
   if(Buffer.byteLength(text)>MAX_BYTES)fail("JOB_STORE_FULL");
   const tmp=path.join(dir,".pending-"+randomUUID());
   let fd,created=false;
@@ -102,7 +112,7 @@ function writeState(dir,file,owner,data) {
 
 // root предоставляется доверенным владельцем, principal не поступает из запроса.
 // Один писатель на аккаунт. Оставшийся после аварии lock не снимается автоматически.
-function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
+function openJobs({root,principal,authorize,execute,clock=Date.now,archiveBytes}={}) {
   if(process.platform!=="linux"||typeof root!=="string"||!path.isAbsolute(root)||
       !principal||!key(principal.accountId)||!key(principal.userId)||typeof authorize!=="function"||typeof execute!=="function")
     fail("INVALID_JOB_STORE");
@@ -113,7 +123,7 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
   const file=path.join(dir,"jobs.json"), lock=path.join(dir,".writer.lock");
   let lockFd;
   try{lockFd=fs.openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")fail("JOB_STORE_BUSY");throw e;}
-  let data,poisoned=false,closed=false,closing=false,active=null,controller=null,closePromise;
+  let data,archive,poisoned=false,closed=false,closing=false,active=null,controller=null,closePromise;
   function usable(){if(poisoned||closed||closing)fail("JOB_STORE_UNAVAILABLE");}
   function event(next,j,type){
     const at=clock();if(!number(at)||next.seq===Number.MAX_SAFE_INTEGER)fail("INVALID_JOB_STORE");
@@ -122,17 +132,25 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
   }
   function commit(next){
     if(poisoned)fail("JOB_STORE_UNAVAILABLE");
-    try{writeState(dir,file,owner,next);data=next;}catch{poisoned=true;controller?.abort();fail("JOB_STORE_UNAVAILABLE");}
+    try{writeState(dir,file,owner,next,archive);data=next;}catch{poisoned=true;controller?.abort();fail("JOB_STORE_UNAVAILABLE");}
   }
   function change(id,state,error=null,result=null){
     const next=copy(data),j=next.jobs.find(x=>x.id===id);
     j.state=state;j.error=error;j.result=result;event(next,j,state);commit(next);return copy(j);
   }
   function permitted(c){return authorize(copy(c),identity)===true;}
-  function find(id){if(!key(id))fail("INVALID_JOB");const j=data.jobs.find(x=>x.id===id);if(!j)fail(data.retired.some(r=>r.id===id)?"JOB_RETIRED":"JOB_NOT_FOUND");return j;}
+  function find(id){if(!key(id))fail("INVALID_JOB");const j=data.jobs.find(x=>x.id===id);if(!j)fail((data.retired.some(r=>r.id===id)||archive?.byId(id))?"JOB_RETIRED":"JOB_NOT_FOUND");return j;}
   try{
-    data=readState(file,owner);
+    if(archiveBytes!==undefined)archive=openArchive({parent:dir,owner,kind:"jobs",maxBytes:archiveBytes,valid:validReceipt,keyOf:r=>r.keyHash});
+    const loaded=readState(file,owner,archive);data=loaded.data;
     const next=copy(data);
+    if(archive){
+      for(const j of next.jobs)if(!RETIRABLE.has(j.state)&&(archive.byId(j.id)||archive.byKey(hash(j.key))))fail("INVALID_ARCHIVE");
+      archive.verify(loaded.checkpoint,[...next.retired,...next.jobs.filter(j=>RETIRABLE.has(j.state)).map(receiptOf)]);
+      // Миграция старых tombstone. Хвост после сбоя повторно фиксируется без дублей.
+      archive.append(next.retired);next.retired=[];
+      next.jobs=next.jobs.filter(j=>!archive.byId(j.id));
+    }
     for(const j of next.jobs)if(j.state==="running"){
       j.state="unknown";j.error="OUTCOME_UNKNOWN";event(next,j,"unknown");
     }
@@ -144,7 +162,7 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
     const c=command(method,params);if(!permitted(c))fail("PERMISSION_DENIED");
     const prior=data.jobs.find(j=>j.key===idempotencyKey);
     if(prior){if(JSON.stringify(command(prior.method,prior.params))!==JSON.stringify(c))fail("IDEMPOTENCY_CONFLICT");return copy(prior);}
-    const receipt=data.retired.find(r=>r.keyHash===hash(idempotencyKey));
+    const receipt=data.retired.find(r=>r.keyHash===hash(idempotencyKey))??archive?.byKey(hash(idempotencyKey));
     if(receipt){
       if(receipt.commandHash!==hash(JSON.stringify(c)))fail("IDEMPOTENCY_CONFLICT");
       fail("JOB_RETIRED");
@@ -153,6 +171,7 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
     const at=clock();if(!number(at))fail("INVALID_JOB_STORE");
     const next=copy(data),j={id:randomUUID(),key:idempotencyKey,...c,state:"queued",createdAt:at,updatedAt:at,
       cancelRequested:false,result:null,error:null};
+    if(archive?.byId(j.id))fail("INVALID_ARCHIVE");
     next.jobs.push(j);event(next,j,"queued");commit(next);return copy(j);
   }
   // Только явная локальная операция доверенного владельца. Ссылки собираются
@@ -166,6 +185,14 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
     const ids=new Set(references.ids),keys=new Set(references.keys);
     const candidates=data.jobs.filter(j=>RETIRABLE.has(j.state)&&j.updatedAt<before&&!ids.has(j.id)&&!keys.has(j.key))
       .sort((a,b)=>a.updatedAt-b.updatedAt);
+    if(archive){
+      const selected=candidates.slice(0,limit);
+      if(selected.length){
+        try{archive.append(selected.map(receiptOf));}catch(e){if(e?.code!=="ARCHIVE_FULL")poisoned=true;fail(e?.code==="ARCHIVE_FULL"?"ARCHIVE_FULL":"ARCHIVE_UNAVAILABLE");}
+        const next=copy(data),ids=new Set(selected.map(j=>j.id));next.jobs=next.jobs.filter(j=>!ids.has(j.id));commit(next);
+      }
+      return {retiredIds:selected.map(j=>j.id),remainingCapacity:null,archive:archive.stats()};
+    }
     const remaining=MAX_RETIRED-data.retired.length;
     if(candidates.length&&!remaining)fail("RETENTION_FULL");
     const selected=candidates.slice(0,Math.min(limit,remaining));
@@ -184,9 +211,15 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
     usable();if(!key(idempotencyKey))fail("INVALID_JOB");
     const j=data.jobs.find(x=>x.key===idempotencyKey);
     if(j)return copy(j);
-    if(data.retired.some(r=>r.keyHash===hash(idempotencyKey)))fail("JOB_RETIRED");
+    if(data.retired.some(r=>r.keyHash===hash(idempotencyKey))||archive?.byKey(hash(idempotencyKey)))fail("JOB_RETIRED");
     return null;
   }
+  function history(offset=0,limit=50){
+    usable();if(!number(offset)||!Number.isInteger(limit)||limit<1||limit>50)fail("INVALID_JOB");
+    if(archive)return archive.page(offset,limit);
+    const items=copy(data.retired.slice(offset,offset+limit));return {items,total:data.retired.length,nextOffset:offset+items.length<data.retired.length?offset+items.length:null};
+  }
+  function storage(){usable();return {live:data.jobs.length,archive:archive?.stats()??null};}
   function status(id){usable();return copy(find(id));}
   function list(){usable();return copy(data.jobs);}
   function events(after=0){
@@ -225,6 +258,6 @@ function openJobs({root,principal,authorize,execute,clock=Date.now}={}) {
       try{await active;}finally{closed=true;fs.closeSync(lockFd);fs.unlinkSync(lock);}
     })();return closePromise;
   }
-  return Object.freeze({ownerKey:owner,submit,status,lookupKey,list,events,cancel,runNext,archiveCompleted,close});
+  return Object.freeze({ownerKey:owner,submit,status,lookupKey,list,events,cancel,runNext,archiveCompleted,history,storage,close});
 }
 module.exports={openJobs,JobError,MAX_JOBS,MAX_EVENTS,MAX_RETIRED};

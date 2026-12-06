@@ -3,6 +3,7 @@
 const fs=require("node:fs"),path=require("node:path");
 const {createHash}=require("node:crypto");
 const {openJobs}=require("./jobs.js");
+const {MIN_BUDGET,MAX_BUDGET}=require("./archive.js");
 const {openEventBus}=require("./event-bus.js");
 const {openEventSource,sourceRegistration}=require("./event-sources.js");
 const {openWorkflowRuntime}=require("./workflow-runtime.js");
@@ -23,19 +24,25 @@ const sourceCodes=new Set(["SOURCE_BUSY","SOURCE_UNAVAILABLE","SOURCE_CONFIG_CHA
   "EVENT_STORE_UNAVAILABLE","PERMISSION_DENIED","SOURCE_GAP"]);
 const cycleCodes=new Set(["EVENT_GAP","WORKFLOW_STORE_FULL","WORKFLOW_UNAVAILABLE","WORKFLOW_PAUSED","WORKFLOW_BUSY",
   "WORKFLOW_SLOT_CONFLICT","CALENDAR_SEARCH_LIMIT","INVALID_CLOCK","JOB_STORE_UNAVAILABLE","PERMISSION_DENIED","BUSY",
-  "SESSION_CHANGED","CANCELLED","LEGACY_SCHEDULER_BUSY"]);
+  "SESSION_CHANGED","CANCELLED","LEGACY_SCHEDULER_BUSY","ARCHIVE_FULL","ARCHIVE_UNAVAILABLE","INVALID_ARCHIVE","ARCHIVE_REQUIRED"]);
 const safe=(e,allowed,fallback)=>allowed.has(e?.code)?e.code:fallback;
 
 // Доверенный владелец подтверждает конфигурацию и grants до вызова. Это не Electron adapter.
 // Внешний каталог намеренно не содержит прямых UI-команд, arm, tick или runNext.
 async function openAutomationService({enabled=false,root,principal,definitions,sources=[],grants=["bridge.read"],
-  guard,watchRevoke,authorize,execute,clock=Date.now,serve=false,runtimeDir,audit}={}){
+  guard,watchRevoke,authorize,execute,clock=Date.now,serve=false,runtimeDir,audit,retention}={}){
   if(enabled!==true)fail("PERMISSION_DENIED");
   if(process.platform!=="linux"||typeof root!=="string"||!path.isAbsolute(root)||!key(principal?.accountId)||!key(principal?.userId)||
       !Array.isArray(sources)||sources.length>MAX_SOURCES||!Array.isArray(grants)||!grants.length||
       grants.some(x=>!SCOPES.has(x))||new Set(grants).size!==grants.length||
       typeof guard!=="function"||typeof watchRevoke!=="function"||typeof authorize!=="function"||
       typeof execute!=="function"||typeof clock!=="function"||typeof serve!=="boolean")fail("INVALID_PARAMS");
+  if(retention!==undefined&&(!retention||typeof retention!=="object"||Array.isArray(retention)||
+      Object.keys(retention).some(k=>!["archiveBytes","keepJobs","keepRuns"].includes(k))))fail("INVALID_PARAMS");
+  const policy=retention===undefined?null:{archiveBytes:retention.archiveBytes??64*1024*1024,keepJobs:retention.keepJobs??64,keepRuns:retention.keepRuns??16};
+  if(policy&&(!Number.isSafeInteger(policy.archiveBytes)||policy.archiveBytes<MIN_BUDGET||policy.archiveBytes>MAX_BUDGET||
+      !Number.isInteger(policy.keepJobs)||policy.keepJobs<0||policy.keepJobs>128||
+      !Number.isInteger(policy.keepRuns)||policy.keepRuns<0||policy.keepRuns>16))fail("INVALID_PARAMS");
   const configs=copy(sources),registrations=configs.map(sourceRegistration);
   if(new Set(registrations.map(s=>s.id)).size!==registrations.length)fail("INVALID_PARAMS");
   const approved=[...grants],allowed=new Set(approved);
@@ -44,7 +51,7 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
   const account=path.join(root,owner);
   let jobs,bus,runtime,server,unsubscribe,opening=true,revoked=false,closing=false,closed=false;
   let armed=false,polling=false,timer=null,cycle=null,closePromise=null,lastCycle=null,lastError=null;
-  let pollingGeneration=0;
+  let pollingGeneration=0,lastRetention=null;
   const watchers=[];
   const health=new Map(configs.map(c=>[c.id,{id:c.id,type:c.type,state:"not-polled",code:null}]));
   function clearPolling(){polling=false;pollingGeneration++;if(timer!==null){clearTimeout(timer);timer=null;}}
@@ -81,7 +88,7 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
   function diagnostics(){
     // Не выдаются пути, определения, токены, параметры заданий или произвольные ошибки.
     return {state:closed?"closed":closing?"closing":revoked?"revoked":armed?"armed":"paused",
-      polling,busy:cycle!==null,lastCycle:copy(lastCycle),lastError,sources:[...health.values()].map(copy)};
+      polling,busy:cycle!==null,lastCycle:copy(lastCycle),lastError,retention:copy(lastRetention),sources:[...health.values()].map(copy)};
   }
   async function close(){
     if(closePromise)return closePromise;
@@ -114,11 +121,23 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
   function pause(){
     sessionGuard();disarm();runtime.pause();return diagnostics();
   }
+  function maintain(){
+    if(!policy)return;
+    sessionGuard();assertLegacyIdle();
+    if(fs.existsSync(path.join(account,"scheduler.json")))fail("LEGACY_SCHEDULER_BUSY");
+    // Высокая отметка не зависит от возраста и освобождает место перед новым запуском.
+    const before=Number.MAX_SAFE_INTEGER;
+    const runs=runtime.storage().live-policy.keepRuns;
+    const count=jobs.storage().live-policy.keepJobs;
+    if(runs>0)runtime.archiveCompleted({before,limit:Math.min(runs,32)});
+    if(count>0)jobs.archiveCompleted({before,limit:Math.min(count,256),references:runtime.retentionReferences()});
+    lastRetention={jobs:jobs.storage(),runs:runtime.storage()};
+  }
   function tick(){
     sessionGuard();if(!armed)fail("WORKFLOW_PAUSED");if(cycle)fail("BUSY");
     cycle=Promise.resolve().then(async()=>{
       sessionGuard();if(!armed)return diagnostics();
-      assertLegacyIdle();
+      assertLegacyIdle();maintain();
       let published=0,sourceErrors=0;
       for(const {id,source} of watchers){
         sessionGuard();if(!armed)return diagnostics();
@@ -183,14 +202,16 @@ async function openAutomationService({enabled=false,root,principal,definitions,s
     unsubscribe=watchRevoke(revoke);
     if(typeof unsubscribe!=="function")fail("INVALID_PARAMS");
     sessionGuard();assertLegacyIdle();
-    jobs=openJobs({root,principal:identity,authorize:commandAllowed,execute:runCommand,clock});
+    if(policy&&fs.existsSync(path.join(account,"scheduler.json")))fail("LEGACY_SCHEDULER_BUSY");
+    jobs=openJobs({root,principal:identity,authorize:commandAllowed,execute:runCommand,clock,archiveBytes:policy?.archiveBytes});
     bus=openEventBus({root,principal:identity,sources:registrations,guard:sessionGuard,clock});
     for(const config of configs){
       const source=openEventSource({root,principal:identity,config,bus,guard:sessionGuard});
       watchers.push({id:config.id,source});
     }
     runtime=openWorkflowRuntime({root,principal:identity,definitions,jobs,bus,guard:sessionGuard,
-      authorize:commandAllowed,clock});
+      authorize:commandAllowed,clock,archiveBytes:policy?.archiveBytes});
+    if(policy)lastRetention={jobs:jobs.storage(),runs:runtime.storage()};
     const dispatcher=createDispatcher({grants:approved,audit,handlers:{
       "automation.status":(_,ctx)=>{sessionGuard(ctx.signal);return diagnostics();},
       ...jobHandlers({jobs,guard:sessionGuard}),

@@ -9,7 +9,7 @@ const view=j=>({id:j.id,method:j.method,params:j.params,state:j.state,createdAt:
 // Только доверенный владелец связывает очередь и guard одного principal.
 // Драйвер runNext не является внешней командой. Он использует общий исполнитель UI.
 function jobHandlers({jobs,guard}={}){
-  if(typeof guard!=="function"||!["submit","status","list","cancel","events"].every(k=>typeof jobs?.[k]==="function"))
+  if(typeof guard!=="function"||!["submit","status","list","cancel","events","history"].every(k=>typeof jobs?.[k]==="function"))
     throw TypeError("Требуется связанная очередь");
   function operation(fn){return (params,{signal})=>{
     guard(signal);
@@ -27,6 +27,9 @@ function jobHandlers({jobs,guard}={}){
     "job.list":operation(({offset,limit})=>{
       const all=jobs.list(),items=all.slice(offset,offset+limit).map(view);
       return {items,total:all.length,nextOffset:offset+items.length<all.length?offset+items.length:null};
+    }),
+    "job.history":operation(({offset,limit})=>{
+      const p=jobs.history(offset,limit);return {...p,items:p.items.map(({id,state,updatedAt})=>({id,state,updatedAt}))};
     }),
     "job.events":operation(({after,limit})=>{
       const page=jobs.events(after),events=page.events.slice(0,limit);
