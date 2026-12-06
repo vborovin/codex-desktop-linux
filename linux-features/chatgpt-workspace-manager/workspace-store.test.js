@@ -43,3 +43,21 @@ test("реальная ФС: политика сохраняется после 
   const b=f.open();try{const p=b.settings("global",null);assert.equal(p.effective.automationDisabled,true);
     assert.equal(p.effective.statuses.find(x=>x.id==="continue").template,"Следующий шаг");}finally{b.close();}
 });
+
+test("W06 реальная ФС: черновик и связь поколений сохраняются после открытия",linux,t=>{
+  const {chatKey}=require("./workspace-model.js"),f=fixture(t),owner=ownerKey(identity),old=chatKey(owner,"old"),next=chatKey(owner,"new");
+  let a=f.open();
+  try{
+    a.transact({revision:0,commands:["old","new"].map(conversationId=>({type:"register",conversationId,projectId:null,title:conversationId,folderId:null}))});
+    a.transact({revision:1,commands:[{type:"thread_create",id:"flow",title:"CORE",folderId:null,conversationRef:old,conversationRevision:0}]});
+    const v=a.continuationView("flow");a.transact({revision:2,commands:[{type:"capsule_save",id:"cap",threadId:"flow",threadRevision:v.source.threadRevision,
+      conversationRevision:v.source.conversationRevision,answerKey:null,reason:"manual",fields:{goal:"Цель",decisions:"",done:"",remaining:"",constraints:"",next:"Шаг"},
+      sourceUrl:v.suggestedUrl,at:"2026-12-06T09:00:00Z"}]});
+  }finally{a.close();}
+  a=f.open();try{
+    const v=a.continuationView("flow");assert.equal(v.draft.id,"cap");
+    const x=a.continuationTarget("flow","new");
+    a.transact({revision:v.revision,commands:[{type:"continuation_link",id:"cap",threadId:"flow",targetRef:next,targetRevision:x.entityRevision,confirmed:true,at:"2026-12-06T10:00:00Z"}]});
+  }finally{a.close();}
+  a=f.open();try{assert.equal(a.continuationView("flow").generations.length,2);assert.equal(a.capsuleDetail("flow","cap").capsule.state,"linked");}finally{a.close();}
+});

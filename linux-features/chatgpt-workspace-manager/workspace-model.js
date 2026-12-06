@@ -3,6 +3,7 @@ const m=require("../chatgpt-local-history/archive-model.js");
 const {ownerKey,TRANSPORT}=require("./conversation-state.js");
 const {statusId,plainText}=require("./status-catalog.js");
 const policy=require("./workspace-policy.js");
+const continuation=require("./continuation.js");
 const LIMITS=Object.freeze({chats:10000,threads:1000,folders:2000,projects:2000,depth:16,bytes:32*1024*1024,batch:500,page:50});
 const copy=v=>JSON.parse(JSON.stringify(v));
 const fail=m.fail,rec=m.record,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -19,7 +20,7 @@ const reason=v=>typeof v==="string"&&/^[A-Z_]{1,80}$/.test(v);
 const title=v=>typeof v==="string"&&v.length<=500&&!!v.trim();
 const emptySemantic=()=>({kind:"unsupported_content",reason:"NO_CURRENT_ANSWER",status:"unclassified",parserVersion:1,summary:null,next:null,progress:null});
 const chatKey=(owner,conversationId)=>m.hash(JSON.stringify([owner,conversationId]));
-function initial(owner){if(!hex(owner))fail("INVALID_OWNER");return {owner,revision:0,folders:[],projects:[],chats:[],threads:[],policies:[]};}
+function initial(owner){if(!hex(owner))fail("INVALID_OWNER");return {owner,revision:0,folders:[],projects:[],chats:[],threads:[],policies:[],capsules:[]};}
 function unique(list,key,limit){if(!Array.isArray(list)||list.length>limit)fail("INDEX_LIMIT");const map=new Map();for(const item of list){if(!rec(item)||map.has(item[key]))fail("INVALID_INDEX");map.set(item[key],item);}return map;}
 function sem(s){
   if(!exact(s,["kind","reason","status","parserVersion","summary","next","progress"])||!kinds.includes(s.kind)||s.parserVersion!==1)fail("INVALID_PROJECTION");
@@ -46,7 +47,7 @@ function projection(p,owner){
     p.freshness==="observed"&&p.transport!=="completed"))fail("INVALID_PROJECTION");
 }
 function validate(s,owner){
-  if(!(exact(s,["owner","revision","folders","projects","chats","threads"])||exact(s,["owner","revision","folders","projects","chats","threads","policies"])&&Array.isArray(s.policies))||s.owner!==owner||!hex(owner)||!rev(s.revision))fail("INVALID_INDEX");
+  if(!(exact(s,["owner","revision","folders","projects","chats","threads"])||(exact(s,["owner","revision","folders","projects","chats","threads","policies"])||exact(s,["owner","revision","folders","projects","chats","threads","policies","capsules"])&&Array.isArray(s.capsules))&&Array.isArray(s.policies))||s.owner!==owner||!hex(owner)||!rev(s.revision))fail("INVALID_INDEX");
   const folders=unique(s.folders,"id",LIMITS.folders),projects=unique(s.projects,"cloudProjectId",LIMITS.projects),
     chats=unique(s.chats,"id",LIMITS.chats),threads=unique(s.threads,"id",LIMITS.threads);
   const folder=v=>v===null||folders.has(v);
@@ -62,9 +63,8 @@ function validate(s,owner){
   for(const t of threads.values()){
     if(!exact(t,["id","title","folderId","lifecycle","generations","activeConversationRef","revision"])||
       !local(t.id)||!plainText(t.title,120)||!folder(t.folderId)||!life.includes(t.lifecycle)||!rev(t.revision)||
-      !Array.isArray(t.generations)||t.generations.length!==1||t.activeConversationRef!==t.generations[0]||
-      !chats.has(t.activeConversationRef)||members.has(t.activeConversationRef))fail("INVALID_THREAD");
-    members.set(t.activeConversationRef,t.id);
+      !Array.isArray(t.generations)||t.generations.length<1||t.generations.length>continuation.LIMITS.generations||t.activeConversationRef!==t.generations.at(-1))fail("INVALID_THREAD");
+    for(const ref of t.generations){const c=chats.get(ref);if(!c||members.has(ref)||(ref!==t.activeConversationRef?c.visibility!=="superseded":c.visibility==="superseded"))fail("INVALID_THREAD");members.set(ref,t.id);}
   }
   for(const c of chats.values()){
     if(!exact(c,["id","conversationId","cloudProjectId","folderId","title","availability","projection","visibility","pinned","lastSeenAnswerKey","override","revision"])||
@@ -76,13 +76,13 @@ function validate(s,owner){
     if(c.override!==null&&(!exact(c.override,["answerKey","status"])||!hex(c.override.answerKey)||
       c.override.answerKey!==c.projection?.answer?.key||(!statusId(c.override.status)||c.override.status==="unclassified")))fail("INVALID_OVERRIDE");
   }
-  const ix={folders,projects,chats,threads,members};policy.validatePolicies(s,ix);return ix;
+  const ix={folders,projects,chats,threads,members};policy.validatePolicies(s,ix);continuation.validate(s,ix);return ix;
 }
 function bump(x){if(x.revision===Number.MAX_SAFE_INTEGER)fail("REVISION_LIMIT");x.revision++;}
 function apply(s,owner,commands,expectedRevision){
   if(expectedRevision!==s.revision)fail("REVISION_CONFLICT");
   if(!Array.isArray(commands)||!commands.length||commands.length>LIMITS.batch)fail("INVALID_BATCH");
-  const d=copy(s),ix=validate(d,owner);d.policies??=[];
+  const d=copy(s),ix=validate(d,owner);d.policies??=[];d.capsules??=[];
   const get=(map,k,r)=>{const x=map.get(k);if(!x)fail("NOT_FOUND");if(x.revision!==r)fail("REVISION_CONFLICT");return x;};
   const add=(map,list,k,x,limit)=>{if(map.has(k))fail("ALREADY_EXISTS");if(list.length>=limit)fail("INDEX_LIMIT");map.set(k,x);list.push(x);};
   const expect=(c,keys)=>{if(!exact(c,["type",...keys]))fail("INVALID_COMMAND");};
@@ -132,7 +132,7 @@ function apply(s,owner,commands,expectedRevision){
       }
       case "chat_settings":{
         expect(c,["id","revision","visibility","pinned","folderId"]);const x=get(ix.chats,c.id,c.revision);
-        if(!vis.includes(c.visibility)||c.visibility==="superseded"||typeof c.pinned!=="boolean"||ix.members.has(c.id)&&c.folderId!==null)fail("INVALID_CHAT");
+        if(x.visibility==="superseded"||!vis.includes(c.visibility)||c.visibility==="superseded"||typeof c.pinned!=="boolean"||ix.members.has(c.id)&&c.folderId!==null)fail("INVALID_CHAT");
         parent(c.folderId);Object.assign(x,{visibility:c.visibility,pinned:c.pinned,folderId:c.folderId});bump(x);changed=true;break;
       }
       case "seen":{
@@ -173,13 +173,49 @@ function apply(s,owner,commands,expectedRevision){
       }
       case "thread_create":{
         expect(c,["id","title","folderId","conversationRef","conversationRevision"]);parent(c.folderId);
-        const x=get(ix.chats,c.conversationRef,c.conversationRevision);if(ix.members.has(x.id))fail("CHAT_ALREADY_BOUND");
+        const x=get(ix.chats,c.conversationRef,c.conversationRevision);if(ix.members.has(x.id)||x.visibility==="superseded")fail("CHAT_ALREADY_BOUND");
         add(ix.threads,d.threads,c.id,{id:c.id,title:c.title,folderId:c.folderId,lifecycle:"open",generations:[x.id],activeConversationRef:x.id,revision:0},LIMITS.threads);
         ix.members.set(x.id,c.id);x.folderId=null;bump(x);changed=true;break;
       }
       case "thread_update":{
         expect(c,["id","revision","title","folderId","lifecycle"]);const x=get(ix.threads,c.id,c.revision);parent(c.folderId);
         Object.assign(x,{title:c.title,folderId:c.folderId,lifecycle:c.lifecycle});bump(x);changed=true;break;
+      }
+      case "capsule_save":{
+        expect(c,["id","threadId","threadRevision","conversationRevision","answerKey","reason","fields","sourceUrl","at"]);
+        const t=get(ix.threads,c.threadId,c.threadRevision),old=get(ix.chats,t.activeConversationRef,c.conversationRevision);
+        continuation.checkSource(t,old);
+        if((old.projection?.answer?.key??null)!==c.answerKey)fail("ANSWER_CHANGED");
+        if(c.reason==="needs_context"&&(old.override?.status??old.projection?.semantic.status)!=="needs_context")fail("INVALID_CAPSULE");
+        if(t.generations.length>=continuation.LIMITS.generations)fail("CAPSULE_LIMIT");
+        const prior=d.capsules.find(x=>x.threadId===t.id&&x.state==="draft");
+        if(prior&&prior.id!==c.id||d.capsules.some(x=>x.id===c.id&&x!==prior))fail("CAPSULE_EXISTS");
+        const x={id:c.id,threadId:t.id,source:continuation.source(t,old),reason:c.reason,
+          fields:copy(continuation.fields(c.fields)),sourceUrl:continuation.sourceUrl(old,c.sourceUrl),createdAt:c.at,
+          state:"draft",targetRef:null,linkedAt:null};
+        if(prior)d.capsules.splice(d.capsules.indexOf(prior),1,x);else d.capsules.push(x);
+        changed=true;break;
+      }
+      case "capsule_discard":{
+        expect(c,["id","threadId"]);const x=d.capsules.find(x=>x.id===c.id&&x.threadId===c.threadId&&x.state==="draft");
+        if(!x)fail("NOT_FOUND");d.capsules.splice(d.capsules.indexOf(x),1);changed=true;break;
+      }
+      case "continuation_link":{
+        expect(c,["id","threadId","targetRef","targetRevision","confirmed","at"]);
+        const x=d.capsules.find(x=>x.id===c.id&&x.threadId===c.threadId&&x.state==="draft"),t=ix.threads.get(c.threadId);
+        if(!x||!t)fail("NOT_FOUND");
+        const old=ix.chats.get(t.activeConversationRef);
+        if(!continuation.sameSource(x.source,t,old))fail("CAPSULE_STALE");
+        continuation.checkSource(t,old);
+        if(c.confirmed!==true)fail("CONFIRM_CONTINUATION");
+        const target=get(ix.chats,c.targetRef,c.targetRevision);
+        if(ix.members.has(target.id)||target.visibility!=="normal"||target.availability==="unavailable"||target.projection?.transport==="generating")fail("INVALID_CONTINUATION_TARGET");
+        if(target.cloudProjectId!==old.cloudProjectId)fail("PROJECT_MISMATCH");
+        if(t.generations.length>=continuation.LIMITS.generations)fail("CAPSULE_LIMIT");
+        old.visibility="superseded";bump(old);
+        target.folderId=null;bump(target);ix.members.set(target.id,t.id);
+        t.generations.push(target.id);t.activeConversationRef=target.id;bump(t);
+        x.state="linked";x.targetRef=target.id;x.linkedAt=c.at;changed=true;break;
       }
       default:fail("INVALID_COMMAND");
     }
@@ -220,7 +256,7 @@ function page(s,{offset=0,limit=50,revision=null,folderId=null,allFolders=true,i
       currentStatus==="completed"?"completed":attention.has(currentStatus)||currentStatus.startsWith("custom.")?"attention":"unknown";
     counters.total++;counters[group]++;if(unread)counters.unread++;
     if(status!==null&&status!==currentStatus||unreadOnly&&!unread)return;
-    rows.push({group,id:t?.id??c.id,kind:t?"thread":"chat",threadRevision:t?.revision??null,conversationRef:c.id,conversationId:c.conversationId,
+    rows.push({group,generation:t?.generations.length??null,id:t?.id??c.id,kind:t?"thread":"chat",threadRevision:t?.revision??null,conversationRef:c.id,conversationId:c.conversationId,
       conversationRevision:c.revision,title,chatTitle:c.title,folderId:folder,projectId:c.cloudProjectId,lifecycle:t?.lifecycle??null,
       visibility:c.visibility,pinned:c.pinned,unread,availability:c.availability,status:currentStatus,
       modelStatus,statusLabel:known(currentStatus)?.label??"Не классифицирован",manualOverride:override!==null,summary:p?.semantic.summary??null,
@@ -262,4 +298,18 @@ function statusOptions(s){
   for(const p of s.policies??[])for(const v of p.policy.statuses)if(!map.has(v.id))map.set(v.id,{id:v.id,label:v.id});
   return [...map.values()];
 }
-module.exports={LIMITS,ownerKey,chatKey,initial,validate,apply,page,detail,settings,archiveContexts,statusOptions};
+function continuationView(s,id){return continuation.view(s,validate(s,s.owner),id);}
+function continuationTarget(s,threadId,conversationId){
+  const ix=validate(s,s.owner),t=ix.threads.get(threadId);
+  if(!t||!id(conversationId))fail("INVALID_CHAT");
+  const old=ix.chats.get(t.activeConversationRef),c=ix.chats.get(chatKey(s.owner,conversationId));
+  if(!c)fail("NOT_FOUND");
+  if(ix.members.has(c.id)||c.visibility!=="normal"||c.availability==="unavailable"||c.projection?.transport==="generating")fail("INVALID_CONTINUATION_TARGET");
+  if(old.cloudProjectId!==c.cloudProjectId)fail("PROJECT_MISMATCH");
+  return copy({revision:s.revision,ref:c.id,entityRevision:c.revision,conversationId:c.conversationId,title:c.title,projectId:c.cloudProjectId,availability:c.availability});
+}
+function capsuleDetail(s,threadId,id){
+  validate(s,s.owner);const x=(s.capsules??[]).find(x=>x.threadId===threadId&&x.id===id);
+  if(!x)fail("NOT_FOUND");return copy({capsule:x,prompt:x.state==="linked"?continuation.prompt(x):null});
+}
+module.exports={LIMITS,ownerKey,chatKey,initial,validate,apply,page,detail,settings,archiveContexts,statusOptions,continuationView,continuationTarget,capsuleDetail};

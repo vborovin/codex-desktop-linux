@@ -187,6 +187,86 @@ test("повторный импорт выбирает каталог облас
   assert.equal(w.page(a).items.find(x=>x.conversationId==="chat").status,custom.id);
 });
 test("старый индекс v1 без policies читается и получает поле при первой записи",()=>{
-  const old=init();delete old.policies;w.validate(old,owner);
+  const old=init();delete old.policies;delete old.capsules;w.validate(old,owner);
   const a=tx(old,setPolicy("global",null,blank()));assert.equal(a.policies.length,1);assert.equal(old.policies,undefined);
+});
+
+const capsuleFields={goal:"Продолжить разработку",decisions:"Rust",done:"Готова модель",remaining:"Тесты",constraints:"Без сборки",next:"Проверить изменения"};
+const registered=(conversationId,projectId=null)=>({type:"register",conversationId,projectId,title:conversationId,folderId:null});
+const draftCmd=(a,patch={})=>{const v=w.continuationView(a,"flow");return {type:"capsule_save",id:v.draft?.id??"capsule-1",threadId:"flow",
+  threadRevision:v.source.threadRevision,conversationRevision:v.source.conversationRevision,answerKey:v.source.answerKey,
+  reason:"manual",fields:capsuleFields,sourceUrl:v.suggestedUrl,at:date,...patch};};
+const linkCmd=(a,id="next",patch={})=>{const x=w.continuationTarget(a,"flow",id);return {type:"continuation_link",id:"capsule-1",threadId:"flow",
+  targetRef:x.ref,targetRevision:x.entityRevision,confirmed:true,at:date,...patch};};
+function chain(){let a=tx(init(),ingest(p("chat","needs_context")),registered("next"),registered("third"));return tx(a,thread(a,"flow","chat"));}
+test("W06: черновик не переключает активный чат, link атомарно добавляет поколение",()=>{
+  let a=chain();const before=w.continuationView(a,"flow");
+  assert.equal(before.currentStatus,"needs_context");assert.equal(before.seed.done,"Сводка");
+  a=tx(a,draftCmd(a,{reason:"needs_context"}));
+  const saved=w.continuationView(a,"flow");assert.equal(saved.generations.length,1);assert.equal(saved.draft.state,"draft");
+  assert.ok(saved.prompt.includes("https://chatgpt.com/c/chat"));assert.ok(saved.prompt.includes("Проверить изменения"));
+  assert.equal(a.threads[0].activeConversationRef,k("chat"));
+  assert.throws(()=>tx(a,linkCmd(a,"next",{confirmed:false})),{code:"CONFIRM_CONTINUATION"});
+  const b=tx(a,linkCmd(a));assert.equal(b.threads[0].activeConversationRef,k("next"));
+  assert.equal(b.chats.find(x=>x.id===k("chat")).visibility,"superseded");
+  assert.equal(a.chats.find(x=>x.id===k("chat")).visibility,"normal");
+  const v=w.continuationView(b,"flow");assert.equal(v.generations.length,2);assert.equal(v.draft,null);
+  assert.equal(v.generations[1].capsuleId,"capsule-1");assert.equal(w.capsuleDetail(b,"flow","capsule-1").prompt,saved.prompt);
+  assert.equal(w.page(b).total,2);assert.equal(w.page(b,{includeHidden:true}).total,2);
+  assert.equal(w.page(b).items.find(x=>x.kind==="thread").generation,2);
+  assert.throws(()=>tx(b,linkCmd(a)),{code:"NOT_FOUND"});
+});
+test("W06: старые чаты в цепочке не становятся самостоятельными потоками и не могут быть целью",()=>{
+  let a=chain();a=tx(a,draftCmd(a));a=tx(a,linkCmd(a));
+  assert.throws(()=>w.continuationTarget(a,"flow","chat"),{code:"INVALID_CONTINUATION_TARGET"});
+  assert.throws(()=>tx(a,thread(a,"other","chat")),{code:"CHAT_ALREADY_BOUND"});
+  a=tx(a,draftCmd(a,{id:"capsule-2",reason:"historical"}));
+  a=tx(a,linkCmd(a,"third",{id:"capsule-2"}));
+  const v=w.continuationView(a,"flow");
+  assert.deepEqual(v.generations.map(x=>x.conversationId),["chat","next","third"]);
+  assert.equal(v.generations[2].reason,"historical");assert.equal(w.page(a).total,1);
+});
+test("W06: устаревшая капсула блокируется при новом ответе, повторное сохранение явно обновляет источник",()=>{
+  let a=chain();a=tx(a,draftCmd(a));
+  a=tx(a,ingest(p("chat","continue","2026-12-06T11:00:00Z","archive_only","new")));
+  const v=w.continuationView(a,"flow");assert.equal(v.draftStale,true);assert.equal(v.prompt,null);
+  assert.throws(()=>tx(a,linkCmd(a)),{code:"CAPSULE_STALE"});
+  a=tx(a,draftCmd(a));assert.equal(w.continuationView(a,"flow").draftStale,false);
+  a=tx(a,linkCmd(a));assert.equal(a.threads[0].activeConversationRef,k("next"));
+});
+test("W06: другой проект, скрытый чат, чужая привязка и устаревшая ревизия отклоняются",()=>{
+  let a=chain();a=tx(a,registered("project","g-p-project"),draftCmd(a));
+  assert.throws(()=>w.continuationTarget(a,"flow","project"),{code:"PROJECT_MISMATCH"});
+  const x=linkCmd(a);a=tx(a,{type:"chat_settings",id:k("next"),revision:0,visibility:"hidden",pinned:false,folderId:null});
+  assert.throws(()=>tx(a,x),{code:"REVISION_CONFLICT"});
+  assert.throws(()=>w.continuationTarget(a,"flow","next"),{code:"INVALID_CONTINUATION_TARGET"});
+  assert.throws(()=>tx(a,{...x,targetRef:k("project"),targetRevision:0}),{code:"PROJECT_MISMATCH"});
+  assert.equal(a.threads[0].activeConversationRef,k("chat"));
+});
+test("W06: точная схема, лимит капсулы, ссылка только на исходный чат и удаление черновика",()=>{
+  let a=chain();
+  for(const fields of [{...capsuleFields,goal:" "},{...capsuleFields,done:"x".repeat(3001)},{...capsuleFields,secret:"x"},
+    {...capsuleFields,done:"я".repeat(3000),remaining:"я".repeat(3000)}])
+    assert.throws(()=>tx(a,draftCmd(a,{fields})),{code:"INVALID_CAPSULE"});
+  for(const sourceUrl of ["https://evil.invalid/c/chat","https://chatgpt.com/c/other","https://chatgpt.com/c/chat?token=x"])
+    assert.throws(()=>tx(a,draftCmd(a,{sourceUrl})),{code:"INVALID_CAPSULE_URL"});
+  a=tx(a,draftCmd(a));
+  assert.throws(()=>tx(a,draftCmd(a,{id:"other"})),{code:"CAPSULE_EXISTS"});
+  a=tx(a,{type:"capsule_discard",id:"capsule-1",threadId:"flow"});
+  assert.equal(w.continuationView(a,"flow").draft,null);assert.equal(a.threads[0].generations.length,1);
+});
+test("W06: зарегистрированные чаты и историческая ссылка на проект, без доказательства доступа",()=>{
+  let a=tx(init(),registered("old","g-p-project"),registered("new","g-p-project"));
+  a=tx(a,thread(a,"flow","old"));
+  const v=w.continuationView(a,"flow");assert.equal(v.suggestedUrl,null);assert.equal(v.source.answerKey,null);
+  assert.throws(()=>tx(a,draftCmd(a,{reason:"needs_context"})),{code:"INVALID_CAPSULE"});
+  a=tx(a,draftCmd(a,{reason:"historical",sourceUrl:"https://chatgpt.com/g/g-p-project-slug/c/old"}));
+  assert.equal(w.continuationTarget(a,"flow","new").availability,"unknown");
+  a=tx(a,linkCmd(a,"new"));
+  assert.equal(a.capsules[0].reason,"historical");assert.equal(a.chats.find(x=>x.id===k("new")).availability,"unknown");
+});
+test("W06: старые индексы с policies без capsules совместимы, потерянный receipt отклоняется",()=>{
+  const a=chain();delete a.capsules;w.validate(a,owner);
+  const b=tx(a,draftCmd(a)),c=tx(b,linkCmd(b));c.capsules=[];
+  assert.throws(()=>w.validate(c,owner),{code:"INVALID_CAPSULE"});
 });

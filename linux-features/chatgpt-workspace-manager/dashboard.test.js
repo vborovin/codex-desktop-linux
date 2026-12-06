@@ -19,6 +19,7 @@ function fixture(){
   const store={page:p=>w.page(s,p),detail:(kind,id)=>w.detail(s,kind,id),
     organization:()=>({revision:s.revision,folders:s.folders,projects:s.projects,statuses:w.statusOptions(s)}),
     settings:(scope,id)=>w.settings(s,scope,id),
+    continuationView:id=>w.continuationView(s,id),continuationTarget:(id,chat)=>w.continuationTarget(s,id,chat),capsuleDetail:(tid,id)=>w.capsuleDetail(s,tid,id),
     metadata:()=>({revision:s.revision,counts:{chats:s.chats.length}}),
     transact:({revision,commands})=>{s=w.apply(s,owner,commands,revision);return {revision:s.revision};}};
   const c=createDashboardController({workspace:store,guard(){if(revoked)throw Error("secret");},makeId:()=>"id-"+(++seq)});
@@ -99,4 +100,23 @@ test("контроллер: собственная политика, конте�
   assert.equal(r.template,"Продолжай chat");assert.equal(r.actionable,false);
   assert.equal(f.call("policySet",{revision:2,scope:"global",id:null,policy:null}).ok,true);
   assert.equal(f.call("preview",req).code,"REVISION_CONFLICT");
+});
+
+test("W06 controller: сохранение, preview, подтверждение, ручная привязка, запрет произвольного создания",()=>{
+  const f=fixture();f.tx(ingest(projection("old","needs_context")),ingest(projection("new")));
+  assert.equal(f.call("threadCreate",{revision:1,title:"CORE",folderId:null,conversationRef:key("old"),conversationRevision:0}).ok,true);
+  const tid="id-1",v=f.call("continuationView",{threadId:tid}).result;
+  const fields={goal:"Цель",decisions:"",done:"Сделано",remaining:"",constraints:"",next:"Продолжить"};
+  const save={revision:v.revision,threadId:tid,id:null,threadRevision:v.source.threadRevision,conversationRevision:v.source.conversationRevision,
+    answerKey:v.source.answerKey,reason:"needs_context",fields,sourceUrl:v.suggestedUrl};
+  assert.equal(f.call("capsuleSave",save).ok,true);
+  assert.equal(f.call("capsuleSave",save).code,"REVISION_CONFLICT");
+  const draft=f.call("continuationView",{threadId:tid}).result,target=f.call("continuationTarget",{threadId:tid,conversationId:"new"}).result;
+  assert.ok(draft.prompt.includes("Цель"));
+  const link={revision:draft.revision,threadId:tid,id:draft.draft.id,targetRef:target.ref,targetRevision:target.entityRevision,confirmed:false};
+  assert.equal(f.call("continuationLink",link).code,"CONFIRM_CONTINUATION");
+  assert.equal(f.call("continuationLink",{...link,confirmed:true}).ok,true);
+  assert.equal(f.call("continuationView",{threadId:tid}).result.generations.length,2);
+  assert.equal(f.call("capsuleDetail",{threadId:tid,id:draft.draft.id}).result.capsule.state,"linked");
+  assert.equal(f.call("createChat",{}).code,"INVALID_COMMAND");
 });

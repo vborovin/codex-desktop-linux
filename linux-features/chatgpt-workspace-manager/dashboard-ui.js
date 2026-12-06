@@ -9,7 +9,7 @@ function dashboardScript(invoke){
   const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n;};
   const group=(cls,...nodes)=>{const n=el("div",undefined,cls);n.append(...nodes.filter(Boolean));return n;};
   const row=(...n)=>group("row",...n);
-  const state={org:null,page:null,detail:null,preview:null,instructions:null,policy:null,busy:false,closed:false,stopImport:false,
+  const state={org:null,page:null,detail:null,preview:null,instructions:null,policy:null,continuation:null,busy:false,closed:false,stopImport:false,
     imported:{offset:0,revision:null,done:false,read:0,skipped:0,errors:0},
     filter:{offset:0,limit:50,revision:null,folderId:null,allFolders:true,includeHidden:false,status:null,unreadOnly:false,search:"",projectId:null,allProjects:true,sort:"priority",subfolders:true}};
   const labels={total:"Всего",generating:"Генерация",continue:"Можно продолжать",attention:"Нужно внимание",waiting:"Ожидание",completed:"Завершено",unknown:"Не определено",unread:"Непрочитано",
@@ -22,7 +22,7 @@ function dashboardScript(invoke){
   function field(text,n){const l=el("label",text);l.append(n);return l;}
   function check(text,v,fn){const n=el("label",undefined,"check"),i=el("input");i.type="checkbox";i.checked=v;i.onchange=()=>fn(i.checked);n.append(i,document.createTextNode(text));return n;}
   const dt=v=>v?new Date(v).toLocaleString("ru-RU"):"Нет наблюдения";
-  function resetDetail(){state.detail=null;state.preview=null;state.instructions=null;state.policy=null;}
+  function resetDetail(){state.detail=null;state.preview=null;state.instructions=null;state.policy=null;state.continuation=null;}
   function resetPage(){state.filter.offset=0;state.filter.revision=null;resetDetail();}
   async function rpc(action,p={}){const r=await invoke(action,p);if(state.closed)throw Error("SESSION_CHANGED");if(!r?.ok)throw Error(r?.code??"WORKSPACE_UNAVAILABLE");return r.result;}
   function clear(){state.closed=true;state.org=null;state.page=null;resetDetail();
@@ -34,7 +34,7 @@ function dashboardScript(invoke){
     try{await fn();$("notice").textContent="";}
     catch(e){const c=/^[A-Z_]{1,80}$/.test(e?.message??"")?e.message:"WORKSPACE_UNAVAILABLE";
       if(c==="SESSION_CHANGED"){clear();$("notice").textContent="Сессия закрыта.";}
-      else if(["STALE_CURSOR","REVISION_CONFLICT","ANSWER_CHANGED"].includes(c)){resetPage();state.page=null;$("error").textContent=c+" - обновите список.";}
+      else if(["STALE_CURSOR","REVISION_CONFLICT","ANSWER_CHANGED","CAPSULE_STALE"].includes(c)){resetPage();state.page=null;$("error").textContent=c+" - обновите список.";}
       else $("error").textContent=c;}
     finally{state.busy=false;if(!state.closed)render();}
   }
@@ -114,7 +114,7 @@ function dashboardScript(invoke){
     const fs=new Map(state.org.folders.map(f=>[f.id,f.name]));
     for(const r of p.items){
       const tag=el("span",r.statusLabel??status(r.status),"state");tag.dataset.group=r.group;
-      const head=group("head",r.unread?el("span",undefined,"dot"):null,el("h3",r.title),tag);
+      const head=group("head",r.unread?el("span",undefined,"dot"):null,el("h3",r.title+(r.generation>1?" ["+r.generation+"]":"")),tag);
       const project=state.org.projects.find(x=>x.cloudProjectId===r.projectId)?.title??r.projectId;
       box.append(group("item",head,el("small",[fs.get(r.folderId),project,dt(r.observedAt)].filter(Boolean).join(" / ")),
         row(...[name(r.freshness),name(r.transport),r.pinned?"Закреплен":null,r.manualOverride?"Ручной статус":null,r.visibility!=="normal"?name(r.visibility):null,r.lifecycle?name(r.lifecycle):null].filter(Boolean).map(x=>el("span",x,"tag"))),
@@ -126,7 +126,8 @@ function dashboardScript(invoke){
   function textBox(text){const n=el("textarea");n.value=text;n.readOnly=true;
     return group("stack",n,btn("Копировать",async()=>{if(state.closed||state.busy)return;try{await navigator.clipboard.writeText(text);$("notice").textContent="Скопировано.";}catch{n.focus();n.select();$("notice").textContent="Текст выделен. Нажмите Ctrl+C.";}}));}
   function detail(){
-    const box=$("detail"),d=state.detail;box.replaceChildren();box.hidden=!d&&!state.instructions&&!state.policy;
+    const box=$("detail"),d=state.detail;box.replaceChildren();box.hidden=!d&&!state.instructions&&!state.policy&&!state.continuation;
+    if(state.continuation){renderContinuation(box);return;}
     if(state.policy){renderPolicy(box);return;}
     if(state.instructions){box.append(el("h2","Инструкции WSP"),textBox(state.instructions),btn("Закрыть",()=>{resetDetail();render();}));return;}
     if(!d)return;
@@ -143,14 +144,79 @@ function dashboardScript(invoke){
     const chatEdit=()=>{const v=select([["normal","Активный"],["inactive","Неактивный"],["hidden","Скрытый"]],c.visibility),pin=select([["1","Да"],["0","Нет"]],c.pinned?"1":"0"),parent=folderSelect(c.folderId);
       dialog("Локальная видимость",[field("Видимость",v),field("Закрепить",pin),...(!t?[field("Папка",parent)]:[])],
         ()=>({...base,visibility:v.value,pinned:pin.value==="1",folderId:t?null:parent.value||null}),p=>mutate("chatSettings",p));};
-    box.append(row(btn(t?"Настройки потока":"Создать поток",threadEdit),btn("Видимость",chatEdit),t?btn("Статусы и шаблоны",()=>run(()=>openPolicy("thread",t.id))):null));
+    box.append(row(btn(t?"Настройки потока":"Создать поток",threadEdit),btn("Видимость",chatEdit),t?btn("Статусы и шаблоны",()=>run(()=>openPolicy("thread",t.id))):null,t?btn("Поколения и перенос",()=>run(()=>openContinuation(t.id))):null));
     if(a){const s=select([["","Статус модели"],...d.effectivePolicy.statuses.map(x=>[x.id,x.label])],c.override?.status??"");
       box.append(field("Ручной статус",s),btn("Сохранить статус",()=>run(()=>mutate("override",{...base,answerKey:a.key,status:s.value||null}))),
         btn("Отметить прочитанным",()=>run(()=>mutate("seen",{...base,answerKey:a.key})),a.key===c.lastSeenAnswerKey));}
     box.append(btn("Подготовить действие",()=>run(async()=>{state.preview=await rpc("preview",{revision:d.revision,kind:t?"thread":"chat",id:t?.id??c.id,answerKey:a?.key??null});})));
     if(state.preview){const v=state.preview;box.append(group("section",el("strong",v.label),el("p",v.warning,"muted"),
-      v.requiresDecision?el("p","Нужно явное решение пользователя.","muted"):null,v.template?textBox(v.template):el("small",v.kind==="prepare_continuation"?"Мастер переноса относится к W06.":"Открой актуальный чат."),
-      v.url?textBox(v.url):el("small","Маршрут проектного чата не подтвержден. Используй ID чата.")));}
+      v.requiresDecision?el("p","Нужно явное решение пользователя.","muted"):null,v.template?textBox(v.template):el("small",v.kind==="prepare_continuation"?"Открой мастер переноса рабочего потока.":"Открой актуальный чат."),
+      v.url?textBox(v.url):el("small","Маршрут проектного чата не подтвержден. Используй ID чата."),v.kind==="prepare_continuation"&&t?btn("Подготовить перенос",()=>run(()=>openContinuation(t.id))):null));}
+  }
+  async function openContinuation(threadId){
+    resetDetail();const v=await rpc("continuationView",{threadId});
+    state.continuation={v,fields:JSON.parse(JSON.stringify(v.draft?.fields??v.seed)),
+      sourceUrl:v.draft?v.draft.sourceUrl??"":v.suggestedUrl??"",
+      reason:v.draft?.reason??(v.currentStatus==="needs_context"?"needs_context":"manual"),targetId:"",target:null,history:null};
+  }
+  async function reloadContinuation(threadId){
+    state.page=null;state.filter.offset=0;state.filter.revision=null;
+    await refresh();await openContinuation(threadId);
+  }
+  function renderContinuation(box){
+    const c=state.continuation,v=c.v,tid=v.threadId;
+    box.append(el("h2","Поколения и перенос"),btn("Закрыть",()=>{resetDetail();render();}),
+      el("p","Рабочий поток сохраняется. Облачные чаты создаются и заполняются вручную.","muted"));
+    for(const g of v.generations){
+      const section=group("section",el("strong",String(g.number)+". "+g.title+(g.active?" - активный":" - предыдущий")),
+        el("small",g.conversationId),el("small","Проект: "+(g.projectId??"вне проекта")));
+      if(g.projectId===null&&/^[a-zA-Z0-9_-]{1,128}$/.test(g.conversationId))section.append(textBox("https://chatgpt.com/c/"+g.conversationId));
+      if(g.capsuleId)section.append(el("small",g.reason==="historical"?"Историческая связь":"Перенос подтвержден вручную"),btn("Капсула переноса",()=>run(async()=>{c.history=await rpc("capsuleDetail",{threadId:tid,id:g.capsuleId});})));
+      box.append(section);
+    }
+    if(c.history){box.append(group("section",el("strong","Сохраненная капсула"),textBox(c.history.prompt),btn("Закрыть капсулу",()=>{c.history=null;render();})));}
+    if(v.draftStale)box.append(el("p","Источник изменился. Проверь капсулу заново и сохрани ее для текущей ревизии.","muted"));
+    if(!v.available)box.append(el("p","Перенос сейчас недоступен. Проверь состояние потока и активного чата.","muted"));
+    const labels={goal:"Цель",decisions:"Принятые решения",done:"Выполнено",remaining:"Оставшиеся работы",constraints:"Ограничения",next:"Следующий шаг"};
+    box.append(el("h3","1. Подготовить капсулу"),el("small","Сводка и следующий шаг из WSP - только предложения. Проверь текст, заполни цель и следующий шаг. Не включай секреты и ненужные логи."));
+    for(const [k,l] of Object.entries(labels)){
+      const n=el("textarea");n.value=c.fields[k];n.maxLength=3000;n.rows=3;n.disabled=!v.available;
+      n.oninput=()=>{c.fields[k]=n.value;dirty();};box.append(field(l,n));
+    }
+    const url=input(c.sourceUrl,512),reason=select([["manual","Ручной перенос"],["needs_context","Статус needs_context"],["historical","Связать существующие продолжения"]],c.reason);
+    url.disabled=!v.available;reason.disabled=!v.available;
+    url.oninput=()=>{c.sourceUrl=url.value;dirty();};reason.onchange=()=>{c.reason=reason.value;dirty();};
+    box.append(field("Ссылка на предыдущий чат (необязательно)",url),field("Причина",reason));
+    box.append(btn("Проверено. Сохранить капсулу",()=>run(async()=>{
+      await rpc("capsuleSave",{revision:v.revision,threadId:tid,id:v.draft?.id??null,
+        threadRevision:v.source.threadRevision,conversationRevision:v.source.conversationRevision,
+        answerKey:v.source.answerKey,reason:c.reason,fields:c.fields,sourceUrl:c.sourceUrl||null});
+      await reloadContinuation(tid);
+    }),!v.available));
+    if(v.draft)box.append(btn("Удалить черновик",()=>dialog("Удалить черновик",[el("p","Активный чат и история потока не изменятся.")],
+      ()=>({revision:v.revision,id:v.draft.id,threadId:tid}),async p=>{await rpc("capsuleDiscard",p);await reloadContinuation(tid);})));
+    const second=group("section");box.append(second);
+    function dirty(){c.dirty=true;c.target=null;second.replaceChildren(el("p","Сохрани изменения перед копированием и привязкой.","muted"));}
+    if(c.dirty){dirty();return;}
+    if(!v.draft||v.draftStale||!v.available||!v.prompt)return;
+    second.append(el("h3",v.draft.reason==="historical"?"2. Найти существующее продолжение":"2. Создать новый чат вручную"),textBox(v.prompt),
+      el("p",v.draft.reason==="historical"?"Капсула здесь описывает историческую связь, не подтверждает отправку сообщения. Импортируй или зарегистрируй уже существующий чат и введи его ID.":"В том же облачном проекте создай чат, вставь капсулу и отправь ее вручную. Импортируй этот чат в локальный индекс или зарегистрируй через кнопку \"Добавить чат\". Затем введи ID."),
+      el("h3","3. Проверить и привязать новый чат"));
+    const target=input(c.targetId,128),targetBox=group("stack");
+    target.oninput=()=>{c.targetId=target.value;c.target=null;targetBox.replaceChildren();};
+    second.append(field("ID нового чата",target),btn("Проверить локальную запись",()=>run(async()=>{
+      const x=await rpc("continuationTarget",{threadId:tid,conversationId:c.targetId});
+      if(x.revision!==v.revision)throw Error("REVISION_CONFLICT");c.target=x;
+    })),targetBox);
+    if(c.target){
+      const x=c.target;targetBox.append(el("strong",x.title),el("small","ID: "+x.conversationId),el("small","Проект: "+(x.projectId??"вне проекта")),
+        el("small","Доступность: "+name(x.availability)+". Проверка только локального индекса."));
+      const confirm=btn("Привязать поколение",()=>dialog("Подтвердить перенос",
+        [el("p",v.draft.reason==="historical"?"Подтверждаю, что выбранный чат принадлежит моему аккаунту и тому же проекту и действительно продолжает работу. Отправка капсулы не утверждается.":"Подтверждаю, что новый чат принадлежит моему аккаунту и тому же проекту, капсула в нем отправлена. Старый чат станет предыдущим поколением только локально.")],
+        ()=>({revision:v.revision,threadId:tid,id:v.draft.id,targetRef:x.ref,targetRevision:x.entityRevision,confirmed:true}),
+        async p=>{await rpc("continuationLink",p);await reloadContinuation(tid);}),true);
+      targetBox.append(check(v.draft.reason==="historical"?"Я проверил связь чатов":"Я проверил новый чат и перенос капсулы",false,value=>{confirm.disabled=!value;}),confirm);
+    }
   }
   async function openPolicy(scope,id){
     resetDetail();const result=await rpc("policyGet",{scope,id});

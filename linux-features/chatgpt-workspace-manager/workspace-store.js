@@ -60,6 +60,9 @@ function openWorkspace({root,identity,guard}={}){
     transact({revision,commands}){check();const next=model.apply(data,owner,commands,revision);check();if(next!==data)commit(next);check();return {revision:data.revision};},
     page(request){check();const p=model.page(data,request);check();return copy(p);},
     detail(kind,id){check();const v=model.detail(data,kind,id);check();return v;},
+    continuationView(id){check();const v=model.continuationView(data,id);check();return v;},
+    continuationTarget(id,conversationId){check();const v=model.continuationTarget(data,id,conversationId);check();return v;},
+    capsuleDetail(threadId,id){check();const v=model.capsuleDetail(data,threadId,id);check();return v;},
     settings(scope,id){check();const v=model.settings(data,scope,id);check();return v;},
     archiveContexts(rows){check();const items=model.archiveContexts(data,rows);check();return {revision:data.revision,items};},
     archiveDigests(ids){check();if(!Array.isArray(ids)||ids.length>model.LIMITS.page||ids.some(x=>typeof x!=="string"||!x.trim()||x.length>1024))fail("INVALID_PAGE");

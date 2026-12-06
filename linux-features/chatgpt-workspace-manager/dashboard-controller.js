@@ -8,7 +8,7 @@ const {fail}=require("../chatgpt-local-history/archive-model.js");
 const catalog=createStatusCatalog();
 const record=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const exact=(v,ks)=>record(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
-const errors=new Set(["INVALID_POLICY","INVALID_POLICY_SCOPE","POLICY_LIMIT","SESSION_CHANGED","ALREADY_EXISTS","WORKSPACE_UNAVAILABLE","REVISION_CONFLICT","ANSWER_CHANGED","NOT_FOUND",
+const errors=new Set(["CAPSULE_LIMIT","INVALID_CAPSULE","INVALID_CAPSULE_URL","CAPSULE_EXISTS","CAPSULE_STALE","CONTINUATION_UNAVAILABLE","CONFIRM_CONTINUATION","INVALID_CONTINUATION_TARGET","PROJECT_MISMATCH","INVALID_POLICY","INVALID_POLICY_SCOPE","POLICY_LIMIT","SESSION_CHANGED","ALREADY_EXISTS","WORKSPACE_UNAVAILABLE","REVISION_CONFLICT","ANSWER_CHANGED","NOT_FOUND",
   "INVALID_PAGE","INVALID_FOLDER","INVALID_CHAT","INVALID_THREAD","INVALID_COMMAND","INVALID_OVERRIDE","INDEX_LIMIT",
   "FOLDER_CYCLE","FOLDER_DEPTH","STALE_CURSOR","STALE_SNAPSHOT","INDEX_UNAVAILABLE","CONFIRM_MOVE_CONTENTS",
   "CHAT_ALREADY_BOUND","OBSERVATION_CONFLICT","INVALID_IMPORT","ARCHIVE_UNAVAILABLE","INVALID_INDEX","BUSY","INVALID_PARAMS",
@@ -22,7 +22,7 @@ function chatUrl(c){
   // Проектный URL не угадываем: нужен подтвержденный slug/маршрут.
   return null;
 }
-function createDashboardController({workspace,reader=null,guard,makeId=randomUUID}={}){
+function createDashboardController({workspace,reader=null,guard,makeId=randomUUID,clock=()=>new Date()}={}){
   if(!workspace||typeof guard!=="function")fail("INVALID_PARAMS");
   let closed=false,busy=false;
   function check(){if(closed)fail("SESSION_CHANGED");try{guard();}catch{closed=true;fail("SESSION_CHANGED");}}
@@ -91,6 +91,26 @@ function createDashboardController({workspace,reader=null,guard,makeId=randomUUI
         case "override":
           params(p,["revision","id","entityRevision","answerKey","status"]);
           result=tx(p.revision,{type:"override",id:p.id,revision:p.entityRevision,answerKey:p.answerKey,status:p.status});break;
+        case "continuationView":
+          params(p,["threadId"]);if(!key(p.threadId))fail("INVALID_PARAMS");result=workspace.continuationView(p.threadId);break;
+        case "continuationTarget":
+          params(p,["threadId","conversationId"]);if(!key(p.threadId)||!key(p.conversationId))fail("INVALID_PARAMS");
+          result=workspace.continuationTarget(p.threadId,p.conversationId);break;
+        case "capsuleDetail":
+          params(p,["threadId","id"]);if(!key(p.threadId)||!key(p.id))fail("INVALID_PARAMS");
+          result=workspace.capsuleDetail(p.threadId,p.id);break;
+        case "capsuleSave":{
+          params(p,["revision","threadId","id","threadRevision","conversationRevision","answerKey","reason","fields","sourceUrl"]);
+          if(!key(p.threadId)||p.id!==null&&!key(p.id))fail("INVALID_PARAMS");
+          const {revision,id,...data}=p;
+          result=tx(revision,{type:"capsule_save",id:id??makeId(),...data,at:clock().toISOString()});break;
+        }
+        case "capsuleDiscard":
+          params(p,["revision","id","threadId"]);result=tx(p.revision,{type:"capsule_discard",id:p.id,threadId:p.threadId});break;
+        case "continuationLink":
+          params(p,["revision","threadId","id","targetRef","targetRevision","confirmed"]);
+          result=tx(p.revision,{type:"continuation_link",threadId:p.threadId,id:p.id,targetRef:p.targetRef,
+            targetRevision:p.targetRevision,confirmed:p.confirmed,at:clock().toISOString()});break;
         case "preview":{
           params(p,["revision","kind","id","answerKey"]);
           if(!["chat","thread"].includes(p.kind)||!key(p.id))fail("INVALID_PARAMS");
