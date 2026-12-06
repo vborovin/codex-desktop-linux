@@ -173,6 +173,10 @@ class ArchiveStore {
   }
 
   viewerSnapshot(identity, key) {
+    return this.viewerSnapshotEntry(identity, key).snapshot;
+  }
+
+  viewerSnapshotEntry(identity, key) {
     if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) m.fail("INVALID_ARCHIVE_ENTRY");
     const context = this.readAccount(identity);
     if (!context) m.fail("CHAT_NOT_FOUND");
@@ -184,7 +188,7 @@ class ArchiveStore {
     }
     const bytes = readFile(path.join(dir, key, "conversation.json"));
     if (!bytes) m.fail("CHAT_NOT_FOUND");
-    return m.validateSnapshot(parse(bytes), context.key, key);
+    return { snapshot: m.validateSnapshot(parse(bytes), context.key, key), canonicalSha256: m.hash(bytes) };
   }
 
   withLock(identity, work) {

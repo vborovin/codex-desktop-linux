@@ -130,6 +130,11 @@ function makeSnapshot(identity, detail, now = () => new Date()) {
     conversationId, projectId, capturedAt: now().toISOString(), completeness: "full",
     revision: detail.revisionTrusted === true ? revision(detail.revision) : null, payload,
   };
+  // Диагностика наблюдения при архивировании, не доказательство завершения конкретного turn.
+  if (detail.streamStatus !== undefined) {
+    if (!["COMPLETE", "FAILURE"].includes(detail.streamStatus)) fail("STREAM_STATUS_UNKNOWN");
+    result.streamStatus = detail.streamStatus;
+  }
   result.contentSha256 = contentDigest(result);
   if (Buffer.byteLength(JSON.stringify(result)) > MAX_BYTES) fail("PAYLOAD_LIMIT");
   return result;
@@ -142,6 +147,7 @@ function validateSnapshot(snapshot, accountKey, conversationKey) {
       typeof snapshot.capturedAt !== "string" || !Number.isFinite(Date.parse(snapshot.capturedAt))) fail("INVALID_SNAPSHOT");
   if (snapshot.projectId !== null) id(snapshot.projectId);
   revision(snapshot.revision);
+  if (snapshot.streamStatus !== undefined && !["COMPLETE", "FAILURE"].includes(snapshot.streamStatus)) fail("INVALID_SNAPSHOT");
   validateTree(snapshot.payload, snapshot.conversationId);
   if (snapshot.contentSha256 !== contentDigest(snapshot)) fail("ARCHIVE_INTEGRITY");
   return snapshot;

@@ -240,7 +240,7 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
       if (!["COMPLETE", "FAILURE"].includes(status?.status)) m.fail("STREAM_STATUS_UNKNOWN");
       check(signal);
       return { conversationId: id, projectId, completeness: "full", temporary: false, streaming: false,
-        revisionTrusted: false, revision: null, payload };
+        revisionTrusted: false, revision: null, streamStatus: status.status, payload };
     },
   };
 }

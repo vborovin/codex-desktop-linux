@@ -147,6 +147,7 @@ test("renderer -> main: выбранная история загружается
   assert.deepEqual(f.routes, ["/conversation/{conversation_id}", "/conversation/{conversation_id}/stream_status"]);
   assert.equal(f.saved.length, 1);
   assert.equal(f.saved[0].detail.revisionTrusted, false);
+  assert.equal(f.saved[0].detail.streamStatus, "COMPLETE");
   assert.deepEqual(f.notices, [{ ok: true, code: "SAVED" }]);
   assert.equal(f.watchers.size, 0);
 });
