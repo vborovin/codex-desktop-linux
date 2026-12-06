@@ -1,7 +1,12 @@
 {
   "id": "chatgpt-workspace-manager",
-  "title": "ChatGPT Community Workspace Manager (in development)",
-  "description": "Work Status Protocol core; no runtime integration yet.",
+  "title": "ChatGPT Community Workspace Manager (experimental)",
+  "description": "Local work dashboard, folders and status projection. Requires local history.",
   "defaultEnabled": false,
-  "internal": true
+  "requires": [
+    "chatgpt-local-history"
+  ],
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
 }
