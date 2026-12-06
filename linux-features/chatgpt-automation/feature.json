@@ -1,6 +1,9 @@
 {
   "id": "chatgpt-automation",
-  "title": "ChatGPT Community Automation (experimental core)",
-  "description": "Local command protocol core. No Electron integration or automatic startup in A01.",
-  "defaultEnabled": false
+  "title": "ChatGPT Community Automation (experimental)",
+  "description": "Optional local automation center and worker. Explicit session and start required.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
 }
