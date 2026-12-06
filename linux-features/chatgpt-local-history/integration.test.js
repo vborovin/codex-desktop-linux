@@ -147,6 +147,7 @@ test("renderer -> main: выбранная история загружается
   assert.deepEqual(f.routes, ["/conversation/{conversation_id}", "/conversation/{conversation_id}/stream_status"]);
   assert.equal(f.saved.length, 1);
   assert.equal(f.saved[0].detail.revisionTrusted, false);
+  assert.equal(f.saved[0].detail.streamStatus, "COMPLETE");
   assert.deepEqual(f.notices, [{ ok: true, code: "SAVED" }]);
   assert.equal(f.watchers.size, 0);
 });
@@ -258,4 +259,11 @@ test("renderer: разные ошибки контракта подписки и
   g.input.scope.watch = () => undefined;
   assert.equal(await saveSelectedChat(g.input), false);
   assert.deepEqual(g.notices, [{ ok: false, code: "AUTH_SCOPE_WATCH_CONTRACT", stage: "IDENTITY_WATCH" }]);
+});
+
+test("renderer: статус FAILURE сохраняется как техническая метка, а не COMPLETE", async t => {
+  const f = renderer(t, { status: "FAILURE" });
+  assert.equal(await saveSelectedChat(f.input), true);
+  assert.equal(f.saved.length, 1);
+  assert.equal(f.saved[0].detail.streamStatus, "FAILURE");
 });
