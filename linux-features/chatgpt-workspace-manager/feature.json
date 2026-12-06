@@ -1,0 +1,7 @@
+{
+  "id": "chatgpt-workspace-manager",
+  "title": "ChatGPT Community Workspace Manager (in development)",
+  "description": "Work Status Protocol core; no runtime integration yet.",
+  "defaultEnabled": false,
+  "internal": true
+}
