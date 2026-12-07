@@ -5,7 +5,7 @@ const m = require("./archive-model.js");
 
 // Рабочий поток получает только фиксированные операции и identity,
 // установленную основным процессом. Отмена не прерывает fsync/rename.
-function archiveWorkerMain({ parentPort, workerData, ArchiveStore, viewer }) {
+function archiveWorkerMain({ parentPort, workerData, ArchiveStore, viewer, nativeArchive }) {
   const identity = workerData.identity;
   const revoked = new Int32Array(workerData.revoked);
   const store = new ArchiveStore(workerData.root ? { root: workerData.root } : {});
@@ -16,7 +16,13 @@ function archiveWorkerMain({ parentPort, workerData, ArchiveStore, viewer }) {
     try {
       current();
       let result;
-      if (workerData.readOnly) {
+      if(workerData.autoOnly){
+        if(method==="autoTargets")result=nativeArchive.autoTargets(store,identity);
+        else if(method==="autoBaseline")result=nativeArchive.autoBaseline(store,identity,{...value,...identity});
+        else if(method==="autoAppend")result=nativeArchive.saveNative({store,identity,selection:{...value.selection,...identity},request:value.request,guard:current});
+        else throw Object.assign(new Error("INVALID_OPERATION"),{code:"INVALID_OPERATION"});
+        current();
+      } else if (workerData.readOnly) {
         if (method === "viewerCatalog") result = viewer.catalog(store.viewerIndex(identity), value);
         else if (method === "viewerPage") result = viewer.conversationPage(store.viewerSnapshot(identity, value.key), value);
         else throw Object.assign(new Error("INVALID_OPERATION"), { code: "INVALID_OPERATION" });
@@ -36,11 +42,11 @@ function archiveWorkerMain({ parentPort, workerData, ArchiveStore, viewer }) {
   });
 }
 
-function createArchiveWorkerStore({ identity, source, root, readOnly = false, assertCurrent = () => {} }) {
+function createArchiveWorkerStore({ identity, source, root, readOnly = false, autoOnly = false, assertCurrent = () => {} }) {
   const revoked = new Int32Array(new SharedArrayBuffer(4));
   const pending = new Map();
   let seq = 0, closed = false, termination;
-  const worker = new Worker(source, { eval: true, workerData: { identity, revoked: revoked.buffer, root, readOnly } });
+  const worker = new Worker(source, { eval: true, workerData: { identity, revoked: revoked.buffer, root, readOnly, autoOnly } });
   function failPending() {
     for (const { reject } of pending.values()) reject(Object.assign(new Error("ARCHIVE_WORKER_FAILED"), { code: "ARCHIVE_WORKER_FAILED" }));
     pending.clear();
@@ -81,6 +87,9 @@ function createArchiveWorkerStore({ identity, source, root, readOnly = false, as
     return termination;
   }
   return {
+    autoTargets: owner=>invoke(owner,"autoTargets"),
+    autoBaseline:(owner,selection)=>invoke(owner,"autoBaseline",selection),
+    autoAppend:(owner,selection,request)=>invoke(owner,"autoAppend",{selection,request}),
     recover: owner => invoke(owner, "recover"),
     loadCheckpoint: owner => invoke(owner, "loadCheckpoint"),
     saveCheckpoint: (owner, value, check) => invoke(owner, "saveCheckpoint", value, check),

@@ -127,4 +127,4 @@ function settingsContract(source) {
   };
 }
 
-module.exports = { GENERAL_SETTINGS_NEEDLES, settingsContract };
+module.exports = { GENERAL_SETTINGS_NEEDLES, settingsContract, rspackModules, moduleRequireBindings };

@@ -1,0 +1,12 @@
+{
+  "id": "chatgpt-workspace-manager",
+  "title": "ChatGPT Community Workspace Manager (experimental)",
+  "description": "Local work dashboard, folders and status projection. Requires local history.",
+  "defaultEnabled": false,
+  "requires": [
+    "chatgpt-local-history"
+  ],
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
+}

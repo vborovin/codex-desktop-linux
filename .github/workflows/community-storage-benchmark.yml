@@ -1,0 +1,30 @@
+name: Community Storage Benchmark
+on:
+  push:
+    branches:
+      - feature/automation-bridge
+    paths:
+      - 'linux-features/chatgpt-local-history/**'
+      - 'linux-features/chatgpt-workspace-manager/**'
+      - 'scripts/ci/community-storage-benchmark.js'
+      - '.github/workflows/community-storage-benchmark.yml'
+permissions:
+  contents: read
+concurrency:
+  group: community-storage-benchmark-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  storage-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+      - name: Synthetic storage baseline
+        run: |
+          git rev-parse HEAD
+          timeout --kill-after=15s 600s node scripts/ci/community-storage-benchmark.js "$RUNNER_TEMP" 1000 5000 10000

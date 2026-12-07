@@ -1,0 +1,9 @@
+{
+  "id": "chatgpt-automation",
+  "title": "ChatGPT Community Automation (experimental)",
+  "description": "Optional local automation center and worker. Explicit session and start required.",
+  "defaultEnabled": false,
+  "entrypoints": {
+    "patchDescriptors": "./patch.js"
+  }
+}

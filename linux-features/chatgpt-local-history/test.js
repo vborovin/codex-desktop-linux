@@ -592,3 +592,34 @@ test("дозагрузка без сверки не скачивает суще�
   assert.deepEqual(e.calls.filter(c=>c.name==="getConversation").map(c=>c.args[0]),["chat-2","chat-3"]);
   assert.equal(e.store.getRevision(identity,"chat-2").projectId,"g-p-new");
 });
+
+test("локальная диагностика обнаруживает рассогласование и восстановление без изменения канонического JSON",t=>{
+  const {store,account,chat}=fixture(t),key=m.identityKey(identity);
+  store.saveConversation(identity,detail());
+  const file=path.join(chat(),"conversation.json"),original=fs.readFileSync(file);
+  assert.equal(store.inspectDerived(key).healthy,true);
+  const indexFile=path.join(account(),"index.json"),index=JSON.parse(fs.readFileSync(indexFile));
+  delete index.conversations[m.hash("chat-1")];
+  index.conversations[m.hash("missing")]={title:"Устаревший"};
+  fs.writeFileSync(indexFile,JSON.stringify(index));
+  fs.unlinkSync(path.join(chat(),"metadata.json"));fs.writeFileSync(path.join(chat(),"conversation.md"),"Устаревшее представление");
+  const indexBefore=fs.readFileSync(indexFile),r=store.inspectDerived(key);
+  assert.equal(r.healthy,false);assert.equal(r.missingIndexEntries,1);assert.equal(r.orphanIndexEntries,1);
+  assert.equal(r.missingMetadata,1);assert.equal(r.mismatchedMarkdown,1);
+  assert.deepEqual(fs.readFileSync(indexFile),indexBefore);assert.deepEqual(fs.readFileSync(file),original);
+  store.rebuildDerived(key);assert.equal(store.inspectDerived(key).healthy,true);assert.deepEqual(fs.readFileSync(file),original);
+});
+test("локальная диагностика не создает аккаунт, не удаляет lock и отклоняет поврежденный оригинал",t=>{
+  const {store,root,account,chat}=fixture(t),key=m.identityKey(identity);
+  assert.throws(()=>store.inspectDerived(key),{code:"ACCOUNT_NOT_FOUND"});assert.deepEqual(fs.readdirSync(root),[]);
+  store.saveConversation(identity,detail());const lock=path.join(account(),".writer.lock");fs.writeFileSync(lock,"",{mode:0o600});
+  assert.throws(()=>store.inspectDerived(key),{code:"ARCHIVE_BUSY"});assert.ok(fs.existsSync(lock));fs.unlinkSync(lock);
+  const file=path.join(chat(),"conversation.json");const broken=JSON.parse(fs.readFileSync(file));broken.payload.title="Подмена";fs.writeFileSync(file,JSON.stringify(broken));
+  assert.throws(()=>store.inspectDerived(key),{code:"ARCHIVE_INTEGRITY"});
+});
+test("CLI check сообщает только агрегаты и отдельный код рассогласования",()=>{
+  const {main}=require("./rebuild-derived.js"),key="a".repeat(64),lines=[];
+  const opts={store:{inspectDerived(k,progress){assert.equal(k,key);progress(50);return {healthy:false,missingIndexEntries:1};},
+    rebuildDerived(){assert.fail("Запись в режиме проверки");}},print:x=>lines.push(x),report:x=>lines.push(x)};
+  assert.equal(main(["--account",key,"--check"],opts),3);assert.deepEqual(lines,["Проверено записей: 50",JSON.stringify({healthy:false,missingIndexEntries:1})]);
+});

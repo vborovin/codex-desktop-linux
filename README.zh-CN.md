@@ -266,6 +266,8 @@ Nix 用户应从 profile、Home Manager 配置或 NixOS module 中删除该包�
 | `chatgpt-dil-markdown-fallback` | 交互式 ChatGPT 回复渲染失败时显示已保存的 Markdown 正文 | [文档](linux-features/chatgpt-dil-markdown-fallback/README.md) |
 | `chatgpt-dots-any-country` | 当账号响应受到国家限制时，仍显示 ChatGPT Dots 入口和可用性说明 | [文档](linux-features/chatgpt-dots-any-country/README.md) |
 | `chatgpt-local-history` | 实验性功能：将云端聊天保存为本地 JSON / Markdown，支持手动保存和显式启动的可暂停同步，不启用定期后台同步 | [文档](linux-features/chatgpt-local-history/README.md) |
+| `chatgpt-automation` | 实验性本地自动化中心，需显式开启会话，使用独立 worker | [文档](linux-features/chatgpt-automation/README.md) |
+| `chatgpt-workspace-manager` | 实验性本地工作看板和文件夹（需要本地历史功能） | [文档](linux-features/chatgpt-workspace-manager/README.md) |
 | `chatgpt-sidebar-separate-history` | ChatGPT 历史记录默认仅显示聊天，并记住聊天 / Work / 全部筛选选项 | [文档](linux-features/chatgpt-sidebar-separate-history/README.md) |
 | `chronicle-skysight` | 可选的 Linux 桌面活动记忆与受限 Skysight MCP 工具 | [文档](linux-features/chronicle-skysight/README.md) |
 | `codex-micro` | 使用上游 `node-hid` 的 Codex Micro hotplug/hidraw policy | [文档](linux-features/codex-micro/README.md) |

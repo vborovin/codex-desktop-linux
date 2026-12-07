@@ -2,10 +2,11 @@
 
 // Встраивается в штатную страницу General. Поля статуса не содержат ID
 // аккаунтов, названий чатов, путей или содержимого сообщений.
-function renderHistorySettings({ React, Section, Stack, Button }) {
+function renderHistorySettings({ React, Section, Stack, Button, Panel }) {
   const h = React.createElement;
   const [status, setStatus] = React.useState(null);
   const [pending, setPending] = React.useState(false);
+  const [viewerOpen, setViewerOpen] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [now, setNow] = React.useState(Date.now);
   const bridge = window.communityLocalHistory;
@@ -56,7 +57,7 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
     try {
       const result = await bridge[name]();
       if (result?.ok) { if (result.status) setStatus(result.status); }
-      else if (result?.code !== "CANCELLED") setError(result?.code ?? "SYNC_ERROR");
+      else if (result?.code !== "CANCELLED") setError([result?.code ?? "SYNC_ERROR", result?.stage, result?.cause].filter(Boolean).join(" / "));
     } catch { setError("IPC_UNAVAILABLE"); }
     finally { setPending(false); }
   }
@@ -94,7 +95,8 @@ function renderHistorySettings({ React, Section, Stack, Button }) {
         cooldown && h("p", { className: "text-sm text-secondary" },
           "Ограничение сервиса. Продолжение через " + Math.ceil((status.retryAt - now) / 1000) + " сек."),
         h("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } },
-          action("openViewer", "Открыть локальную историю", pending || !bridge.openViewer),
+          h(Button,{color:"secondary",size:"toolbar",disabled:pending||!bridge.openViewer||!Panel,onClick:()=>setViewerOpen(true)},"Открыть локальную историю"),
+          viewerOpen && Panel && h(Panel,{onClose:()=>setViewerOpen(false)}),
           action("syncStart", "Начать синхронизацию", !status || working || paused || cooldown || status.anotherWindow),
           action("syncRestore", "Восстановить очередь", !status || working || paused || status.anotherWindow || !bridge.syncRestore),
           action("syncMissing", "Дозагрузить отсутствующие", !status || working || paused || cooldown || status.anotherWindow || !bridge.syncMissing),
