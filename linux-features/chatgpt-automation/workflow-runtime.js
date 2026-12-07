@@ -5,6 +5,7 @@ const {createHash,randomUUID}=require("node:crypto");
 const {compileWorkflow,initialContext,selectBranch,resolveAction,applyAssignment}=require("./workflow-model.js");
 const {isCalendarSlot,nextCalendarSlot,calendarDue}=require("./calendar.js");
 const {openArchive}=require("./archive.js");
+const {acquireStoreLock}=require("./store-lock.js");
 
 const MAX_RULES=8,MAX_RUNS=32,MAX_BYTES=1024*1024,MAX_WAIT=30*86400000;
 const KEY=/^[A-Za-z0-9_-]{1,128}$/;
@@ -143,8 +144,8 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
   if(jobs.ownerKey!==owner||bus.ownerKey!==owner)fail("ACCOUNT_MISMATCH");
   let plans=compileDefinitions(definitions??[]);
   guard();privateDir(root);const dir=path.join(root,owner);privateDir(dir,true);
-  const file=path.join(dir,"workflows.json"),lock=path.join(dir,".workflows.lock");let fd;
-  try{fd=fs.openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")fail("WORKFLOW_BUSY");throw e;}
+  const file=path.join(dir,"workflows.json"),lock=path.join(dir,".workflows.lock");
+  const releaseLock=acquireStoreLock(lock,fail,"WORKFLOW_BUSY","WORKFLOW_UNAVAILABLE");
   let data,archive,armed=false,closed=false,poisoned=false,busy=false;
   function usable(){if(closed||poisoned)fail("WORKFLOW_UNAVAILABLE");guard();}
   function operation(fn){usable();if(busy)fail("WORKFLOW_BUSY");busy=true;try{return fn();}finally{busy=false;}}
@@ -193,7 +194,7 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
       for(const [id,p] of plans)if(stored.get(id)?.plan.digest!==p.plan.digest)fail("WORKFLOW_DEFINITION_CHANGED");
       recover(previous.data,stored);
     }
-  }catch(e){fs.closeSync(fd);fs.unlinkSync(lock);throw e;}
+  }catch(e){releaseLock();throw e;}
 
   function arm(){return operation(()=>{armed=true;});}
   function pause(){return operation(()=>{armed=false;});}
@@ -471,7 +472,7 @@ function openWorkflowRuntime({root,principal,definitions,jobs,bus,guard,authoriz
     }
     return {ids,keys};
   }
-  function close(){if(closed)return;if(busy)fail("WORKFLOW_BUSY");armed=false;closed=true;fs.closeSync(fd);fs.unlinkSync(lock);}
+  function close(){if(closed)return;if(busy)fail("WORKFLOW_BUSY");armed=false;closed=true;releaseLock();}
   return Object.freeze({ownerKey:owner,arm,pause,enable,start,tick,approve,stop,status,snapshot,definition,importDefinition,removeDefinition,archiveCompleted,history,storage,retentionReferences,close});
 }
 module.exports={openWorkflowRuntime,MAX_RULES,MAX_RUNS};

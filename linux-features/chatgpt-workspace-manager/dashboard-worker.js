@@ -3,9 +3,7 @@ const {Worker}=require("node:worker_threads");
 const {fail}=require("../chatgpt-local-history/archive-model.js");
 
 function workerMain({parentPort,workerData}){
-  const {openWorkspace}=require("./workspace-store.js");
-  const {createArchiveReader}=require("./archive-reader.js");
-  const {createDashboardController}=require("./dashboard-controller.js");
+
   const flag=new Int32Array(workerData.revoked);
   let workspace,reader,controller,closed=false;
   function guard(){if(closed||Atomics.load(flag,0))fail("SESSION_CHANGED");}
@@ -22,11 +20,16 @@ function workerMain({parentPort,workerData}){
     parentPort.postMessage({type:"result",seq:m.seq,result});
   });
   try{
+    const {openWorkspace}=require("./workspace-store.js");
+    const {createArchiveReader}=require("./archive-reader.js");
+    const {ArchiveStore}=require("../chatgpt-local-history/archive-store.js");
+    const {createDashboardController}=require("./dashboard-controller.js");
     guard();workspace=openWorkspace({root:workerData.root,identity:workerData.identity,guard});
-    reader=createArchiveReader({identity:workerData.identity,guard});
-    controller=createDashboardController({workspace,reader,guard});guard();parentPort.postMessage({type:"ready"});
+    const archiveStore=new ArchiveStore();
+    reader=createArchiveReader({identity:workerData.identity,guard,store:archiveStore});
+    controller=createDashboardController({workspace,reader,archiveStore,identity:workerData.identity,guard});guard();parentPort.postMessage({type:"ready"});
   }catch(e){
-    const code=["WORKSPACE_BUSY","INVALID_INDEX","UNSAFE_DIRECTORY","UNSAFE_FILE","INVALID_WORKSPACE","SESSION_CHANGED"].includes(e?.code)?e.code:"WORKSPACE_UNAVAILABLE";
+    const code=["WORKSPACE_BUSY","INVALID_INDEX","UNSAFE_DIRECTORY","UNSAFE_FILE","INVALID_WORKSPACE","SESSION_CHANGED","EACCES","EPERM","ENOSPC","EDQUOT","EROFS","ENOENT","ERR_MODULE_NOT_FOUND","MODULE_NOT_FOUND"].includes(e?.code)?e.code:"WORKSPACE_UNAVAILABLE";
     try{parentPort.postMessage({type:"failed",code});}finally{close();}
   }
 }

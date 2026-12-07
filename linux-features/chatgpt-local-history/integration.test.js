@@ -26,6 +26,7 @@ function fixture(t, options = {}) {
   let now = 100;
   let saved = [];
   let dialogs = 0;
+  const principalHandlers=new Set(),connectionHandlers=new Set();
   const sender = new EventEmitter();
   Object.assign(sender, { mainFrame: {}, isDestroyed: () => false, getURL: () => "app://-/c/chat-1" });
   const event = { sender, senderFrame: sender.mainFrame };
@@ -36,19 +37,21 @@ function fixture(t, options = {}) {
     },
     getAuthenticatedPrincipal: async () => principal,
     getCachedAuthenticatedPrincipal: () => principal,
+    registerInternalAuthenticatedPrincipalChangeHandler(fn){principalHandlers.add(fn);return()=>principalHandlers.delete(fn);},
+    registerInternalConnectionStateHandler(fn){connectionHandlers.add(fn);return()=>connectionHandlers.delete(fn);},
   };
   const electron = { BrowserWindow: { fromWebContents: () => ({ isFocused: () => true }) },
     dialog: { showMessageBox: async () => { dialogs++; return { response: approved ? 0 : 1 }; } } };
   const service = createHistoryService({ electron, trusted: () => trusted, contextFor: () => ({ getAppServerClient: () => ({}), ...(options.noLocalAccessor ? {} : { getLocalAppServerClient: () => options.badLocalConnection ? {} : client }) }),
-    clock: () => now,
-    store: { saveConversation(owner, detail, check) { check(); saved.push({ owner, detail }); return { changed: true, derivedReady: true }; } } });
+    clock: () => now,workerSource:options.workerSource,
+    store: options.store??{ saveConversation(owner, detail, check) { check(); saved.push({ owner, detail }); return { changed: true, derivedReady: true }; } } });
   t.after(() => sender.emit("destroyed"));
   const begin = () => service.handle(event, "begin", selection);
   const commit = (ticket, detail = snapshot()) => service.handle(event, "commit", { ticket, json: JSON.stringify(detail) });
   return { service, sender, event, saved, begin, commit, dialogCount: () => dialogs,
     approve: value => { approved = value; }, trust: value => { trusted = value; },
     advance: ms => { now += ms; },
-    switchTo: next => { principal = next; generation++; } };
+    switchTo: next => { principal = next; generation++;for(const fn of [...principalHandlers])fn(); } };
 }
 
 test("IPC: подтверждение, одноразовое разрешение и запись только выбранного чата", async t => {
@@ -94,7 +97,6 @@ test("IPC: чужой чат, другой проект и специальны�
     snapshot({ payload: conversation({ is_temporary_chat: true }) }),
     snapshot({ payload: conversation({ context_scopes: ["HEALTH"] }) }),
     snapshot({ payload: conversation({ owner: { user_id: "other" } }) }),
-    snapshot({ payload: conversation({ is_read_only: true }) }),
     snapshot({ payload: conversation({ async_status: 3 }) }),
   ]) {
     const start = await f.begin();
@@ -160,7 +162,7 @@ test("renderer: отмена до запроса и активная генер�
   const b = renderer(t, { status: "IS_STREAMING" });
   assert.equal(await saveSelectedChat(b.input), false);
   assert.equal(b.saved.length, 0);
-  assert.equal(b.notices[0].code, "STREAMING_OR_UNKNOWN");
+  assert.equal(b.notices[0].code, "STREAMING_ACTIVE");
   assert.equal(b.watchers.size, 0);
 });
 
@@ -182,6 +184,28 @@ test("renderer: частичная история и признаки актив
     const f = renderer(t, { payload });
     assert.equal(await saveSelectedChat(f.input), false);
     assert.equal(f.saved.length, 0);
+  }
+});
+
+test("renderer: отказ FETCH_HISTORY сообщает точную причину без раскрытия данных", async t => {
+  const cases = [
+    [{ conversation_id: undefined }, "HISTORY_ID_MISSING"],
+    [{ conversation_id: "private-other-id" }, "HISTORY_ID_MISMATCH"],
+    [{ pagination: { cursor: "private-cursor" } }, "PARTIAL_HISTORY"],
+    [{ mapping: null }, "HISTORY_MAPPING_MISSING"],
+    [{ is_do_not_remember: true }, "INELIGIBLE_TEMPORARY"],
+    [{ conversation_origin: "tpp" }, "INELIGIBLE_ORIGIN"],
+    [{ context_scopes: ["HEALTH"] }, "INELIGIBLE_CONTEXT"],
+    [{ owner: { user_id: "private-other-user" } }, "INELIGIBLE_OWNER"],
+  ];
+  for (const [payload, code] of cases) {
+    const f = renderer(t, { payload });
+    assert.equal(await saveSelectedChat(f.input), false);
+    assert.deepEqual(f.notices, [{ ok: false, code, stage: "FETCH_HISTORY" }]);
+    assert.equal(f.saved.length, 0);
+    assert.equal(f.routes.length, 1);
+    assert.equal(f.watchers.size, 0);
+    assert.doesNotMatch(JSON.stringify(f.notices), /private-/);
   }
 });
 
@@ -261,9 +285,73 @@ test("renderer: разные ошибки контракта подписки и
   assert.deepEqual(g.notices, [{ ok: false, code: "AUTH_SCOPE_WATCH_CONTRACT", stage: "IDENTITY_WATCH" }]);
 });
 
+test("renderer -> main: закрытая для продолжения беседа сохраняется целиком", async t => {
+  const f = renderer(t, { payload: { is_read_only: true } });
+  assert.equal(await saveSelectedChat(f.input), true);
+  assert.equal(f.saved.length, 1);
+  assert.equal(f.saved[0].detail.payload.is_read_only, true);
+  assert.equal(f.saved[0].detail.streamStatus, "COMPLETE");
+  assert.equal(f.routes.length, 2);
+});
+
+test("закрытый чат с остаточными признаками генерации: решает отдельный stream_status", async t => {
+  const mapping = { root: { id: "root", parent: null, children: ["a"], message: null },
+    a: { id: "a", parent: "root", children: [], message: { id: "a", author: { role: "assistant" }, status: "in_progress" } } };
+  for (const [status, payload] of [
+    ["COMPLETE", { async_status: 3 }], ["FAILURE", { mapping, current_node: "a" }],
+    ["IS_STREAMING", { async_status: 3 }], ["UNKNOWN", { mapping, current_node: "a" }],
+  ]) {
+    const f = renderer(t, { status, payload: { is_read_only: true, ...payload } });
+    const accepted = ["COMPLETE", "FAILURE"].includes(status);
+    assert.equal(await saveSelectedChat(f.input), accepted);
+    assert.equal(f.routes.length, 2);
+    assert.equal(f.saved.length, accepted ? 1 : 0);
+    if (accepted) {
+      assert.equal(f.saved[0].detail.streamStatus, status);
+      if (payload.mapping) assert.equal(f.saved[0].detail.payload.mapping.a.message.status, "in_progress");
+      else assert.equal(f.saved[0].detail.payload.async_status, 3);
+    }
+    else assert.equal(f.notices[0].stage, "FETCH_STATUS");
+  }
+  const f = fixture(t);
+  const start = await f.begin();
+  assert.equal((await f.commit(start.ticket, snapshot({ payload: conversation({ is_read_only: true, async_status: 3 }) }))).code, "STREAMING_OR_UNKNOWN");
+});
+
 test("renderer: статус FAILURE сохраняется как техническая метка, а не COMPLETE", async t => {
   const f = renderer(t, { status: "FAILURE" });
   assert.equal(await saveSelectedChat(f.input), true);
   assert.equal(f.saved.length, 1);
   assert.equal(f.saved[0].detail.streamStatus, "FAILURE");
+});
+
+test("автоматический IPC: первоначальная запись и дополнение истории текущего аккаунта без диалога и сети",async t=>{
+  const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),{ArchiveStore}=require("./archive-store.js");
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"history-auto-ipc-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const store=new ArchiveStore({root:path.join(root,"archive")});store.saveConversation(identity,snapshot());
+  const f=fixture(t,{store,workerSource:require("./patch.js").workerSource()}),call=(op,value)=>f.service.handle(f.event,op,value);
+  const events=[];f.sender.send=(...args)=>events.push(args);
+  assert.equal((await call("autoTargets",{...identity,userId:"other"})).code,"ACCOUNT_CHANGED");
+  assert.equal((await call("autoTargets",identity)).targets.length,1);
+  assert.equal((await call("autoBaseline",{...selection,conversationId:"missing"})).code,"CHAT_NOT_FOUND");
+  const b=await call("autoBaseline",selection);assert.equal(b.ok,true);
+  const json=JSON.stringify({digest:b.digest,anchor:b.head,head:"u",context:{conversation_id:"chat-1"},
+    nodes:[{id:"u",parent:b.head,children:[],message:{id:"u",author:{role:"user"},content:{content_type:"text",parts:["Новая команда"]}}}]});
+  assert.equal((await call("autoAppend",{...selection,json})).changed,true);
+  assert.equal((await call("autoAppend",{...selection,json})).code,"STALE_SNAPSHOT");
+  assert.equal((await call("autoBaseline",selection)).head,"u");
+  const fresh={...selection,conversationId:"fresh"},payload={...snapshot().payload,conversation_id:"fresh",is_temporary_chat:false,is_do_not_remember:false,history_off:false,
+    current_node:"u",mapping:{root:{id:"root",parent:null,children:["u"],message:null},u:{id:"u",parent:"root",children:[],message:{id:"u",author:{role:"user"},content:{content_type:"text",parts:["Новая беседа"]}}}}};
+  const initial=JSON.stringify({digest:null,payload});
+  assert.equal((await call("autoAppend",{...fresh,json:JSON.stringify({digest:null,payload:{...payload,is_temporary_chat:true}})})).code,"TEMPORARY_OR_UNKNOWN");
+  assert.equal((await call("autoAppend",{...fresh,json:initial})).changed,true);
+  assert.equal((await call("autoAppend",{...fresh,json:initial})).code,"STALE_SNAPSHOT");
+  assert.equal(store.viewerSnapshotEntry(identity,require("./archive-model.js").hash("fresh")).snapshot.captureSource,"native-cache-initial");
+  assert.equal((await call("autoTargets",identity)).targets.length,2);
+  assert.deepEqual(events,[["community:history:archive-changed","chat-1"],["community:history:archive-changed","fresh"]]);
+  assert.equal(f.dialogCount(),0);
+  f.switchTo({...identity,userId:"other"});
+  assert.equal((await call("autoAppend",{...selection,json})).code,"ACCOUNT_CHANGED");
+  assert.equal((await call("autoTargets",{...identity,userId:"other"})).targets.length,0);
 });

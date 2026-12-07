@@ -1,6 +1,7 @@
 "use strict";
 const fs=require("node:fs"),path=require("node:path");
 const {createHash,randomUUID}=require("node:crypto");
+const {acquireStoreLock}=require("./store-lock.js");
 const MAX_EVENTS=512,MAX_SOURCES=32,MAX_NAMES=32,MAX_BYTES=512*1024;
 const KEY=/^[A-Za-z0-9_-]{1,128}$/,NAME=/^[a-z][a-z0-9_.-]{0,63}$/;
 const key=v=>typeof v==="string"&&KEY.test(v),name=v=>typeof v==="string"&&NAME.test(v);
@@ -59,12 +60,12 @@ function openEventBus({root,principal,sources,guard,clock=Date.now}={}){
   }
   const owner=hash(JSON.stringify([principal.accountId,principal.userId]));
   guard();privateDir(root);const dir=path.join(root,owner);privateDir(dir,true);
-  const file=path.join(dir,"events.json"),lock=path.join(dir,".events.lock");let fd;
-  try{fd=fs.openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")fail("EVENT_STORE_BUSY");throw e;}
+  const file=path.join(dir,"events.json"),lock=path.join(dir,".events.lock");
+  const releaseLock=acquireStoreLock(lock,fail,"EVENT_STORE_BUSY","EVENT_STORE_UNAVAILABLE");
   let data,closed=false,poisoned=false;
   function usable(){if(closed||poisoned)fail("EVENT_STORE_UNAVAILABLE");guard();}
   function commit(next){usable();try{save(dir,file,owner,next);data=next;}catch{poisoned=true;fail("EVENT_STORE_UNAVAILABLE");}}
-  try{data=load(file,owner);commit(data);}catch(e){fs.closeSync(fd);fs.unlinkSync(lock);throw e;}
+  try{data=load(file,owner);commit(data);}catch(e){releaseLock();throw e;}
   function publisher(source){
     usable();if(!allowed.has(source))fail("PERMISSION_DENIED");
     return Object.freeze({publish(input){
@@ -88,7 +89,7 @@ function openEventBus({root,principal,sources,guard,clock=Date.now}={}){
   function sourceStatus(source){usable();if(!allowed.has(source))fail("PERMISSION_DENIED");return {last:data.sources.find(s=>s.id===source)?.last??0};}
   // Чистая проекция для Scheduler v1 / исходного контекста v2. Нет скрытого продвижения курсора.
   function schedulerBatch(after,limit=64){const page=read(after,limit);if(page.gap)fail("EVENT_GAP");return {...page,events:page.events.map(({seq,name,tag})=>({seq,name,tag}))};}
-  function close(){if(closed)return;closed=true;fs.closeSync(fd);fs.unlinkSync(lock);}
+  function close(){if(closed)return;closed=true;releaseLock();}
   return Object.freeze({ownerKey:owner,publisher,sourceStatus,read,schedulerBatch,close});
 }
 module.exports={openEventBus,MAX_EVENTS,MAX_SOURCES};

@@ -105,6 +105,42 @@ test("пакетный импорт пропускает неизмененны�
   assert.equal(r.submitted,1);assert.equal(r.skipped,2);assert.equal(r.errors[0].code,"STALE_SNAPSHOT");assert.equal(reads,2);assert.equal(a.chats.length,3);
 });
 
+test("быстрое обновление читает индекс один раз, обрабатывает только изменения и сохраняет состояние потоков",()=>{
+  const {createIncrementalImporter}=require("./workspace-import.js");
+  let a=tx(init(),ingest(p("same")),ingest(p("changed")),ingest(p("live","continue",date,"observed")));
+  a=tx(a,thread(a,"flow","changed"));
+  const old=a.chats.find(x=>x.id===k("changed"));
+  a=tx(a,{type:"seen",id:old.id,revision:old.revision,answerKey:old.projection.answer.key});
+  const later="2026-12-06T10:00:00Z";
+  const snapshots=[p("same"),p("changed","needs_build",later,"archive_only","new-answer"),p("live"),
+    p("new"),p("bad")];
+  const rows=snapshots.map(x=>({conversationId:x.conversationId,projectId:null,key:x.archive.key,canonicalSha256:x.archive.canonicalSha256,capturedAt:x.observedAt}));
+  let scans=0;const reads=[];
+  const reader={scan(){scans++;return {rows};},read({key}){
+    reads.push(key);return key===m.hash("bad")?{ok:false,code:"STALE_SNAPSHOT"}:{ok:true,projection:snapshots.find(x=>x.archive.key===key)};
+  }};
+  const workspace={archiveDigests(ids){return {revision:a.revision,items:a.chats.filter(c=>ids.includes(c.conversationId)).map(c=>({
+    conversationId:c.conversationId,canonicalSha256:c.projection?.archive?.canonicalSha256??null,observed:c.projection?.freshness==="observed"}))};},
+    archiveContexts(items){return {revision:a.revision,items:w.archiveContexts(a,items)};},
+    metadata(){return {revision:a.revision};},
+    transact({revision,commands}){a=w.apply(a,owner,commands,revision);return {revision:a.revision};}};
+  const step=createIncrementalImporter({workspace,reader,guard(){},limit:1});
+  assert.throws(()=>step(false),{code:"INVALID_IMPORT"});
+  const first=step(true);assert.equal(first.total,5);assert.equal(first.unchanged,2);assert.equal(first.remaining,2);
+  assert.equal(first.submitted,1);assert.deepEqual(reads,[m.hash("changed")]);
+  assert.equal(w.page(a,{kind:"thread"}).items[0].status,"needs_build");
+  assert.equal(w.page(a,{kind:"thread"}).items[0].unread,true);
+  const rest=[step(false),step(false)];assert.equal(scans,1);assert.equal(rest[1].remaining,0);
+  assert.equal(rest.reduce((n,r)=>n+r.submitted,0),1);
+  assert.equal(rest.flatMap(r=>r.errors)[0].code,"STALE_SNAPSHOT");
+  assert.ok(!reads.includes(m.hash("same")));assert.ok(!reads.includes(m.hash("live")));
+  assert.throws(()=>step(false),{code:"INVALID_IMPORT"});
+  rows.splice(rows.findIndex(x=>x.conversationId==="bad"),1);
+  const before=a.revision,n=reads.length,done=step(true);
+  assert.equal(done.remaining,0);assert.equal(done.unchanged,4);assert.equal(done.processed,0);
+  assert.equal(a.revision,before);assert.equal(reads.length,n);assert.equal(scans,2);
+});
+
 const {blank,catalogFor,renderTemplate}=require("./workspace-policy.js");
 const setPolicy=(scope,id,p)=>({type:"policy_set",scope,id,policy:p});
 const custom={id:"custom.mailbox",label:"Почта",description:"Требуется проверка почты"};
@@ -269,4 +305,71 @@ test("W06: старые индексы с policies без capsules совмес�
   const a=chain();delete a.capsules;w.validate(a,owner);
   const b=tx(a,draftCmd(a)),c=tx(b,linkCmd(b));c.capsules=[];
   assert.throws(()=>w.validate(c,owner),{code:"INVALID_CAPSULE"});
+});
+
+test("политика проекта: приоритет над фактической папкой, изоляция и контекст архивов",()=>{
+  const projectId="g-p-sma",other="g-p-other";
+  let a=tx(init(),folder("root"),folder("different"),{type:"project_link",cloudProjectId:projectId,folderId:"root",title:"SMA",revision:null});
+  a=tx(a,setPolicy("global",null,conf({templates:[tpl("needs_build","Общее")],maxContinuations:4})),
+    setPolicy("folder","root",conf({templates:[tpl("needs_build","Папка")],maxContinuations:2})),
+    setPolicy("folder","different",conf({templates:[tpl("needs_build","Другая папка")],automationDisabled:true})),
+    setPolicy("project",projectId,conf({statuses:[custom],templates:[tpl("needs_build","Сборка SMA"),tpl(custom.id,"Проверь почту")],maxContinuations:3})));
+  const register=(conversationId,projectId,folderId=null)=>({type:"register",conversationId,projectId,title:conversationId,folderId});
+  a=tx(a,register("old",projectId),register("next",projectId),register("another",other,"root"),register("free",projectId,"different"),register("outside",null));
+  a=tx(a,thread(a,"flow","old","different"),thread(a,"other-flow","another","root"));
+  const get=(e,id="needs_build")=>e.statuses.find(x=>x.id===id);
+  const scope=()=>w.settings(a,"project",projectId).effective;
+  assert.equal(get(scope()).template,"Сборка SMA");assert.equal(get(scope()).source.scope,"project");
+  assert.equal(scope().maxContinuations,2);
+  assert.equal(get(w.detail(a,"thread","flow").effectivePolicy).template,"Сборка SMA");
+  assert.equal(w.detail(a,"thread","flow").effectivePolicy.automationDisabled,true);
+  assert.equal(get(w.detail(a,"thread","other-flow").effectivePolicy).template,"Папка");
+  assert.equal(get(w.detail(a,"chat",k("free")).effectivePolicy).template,"Сборка SMA");
+  assert.equal(get(w.detail(a,"chat",k("outside")).effectivePolicy).template,"Общее");
+  const archived=w.archiveContexts(a,[{conversationId:"unseen",projectId}])[0].effective;
+  assert.equal(get(archived).template,"Сборка SMA");assert.equal(catalogFor(archived).has(custom.id),true);
+  a=tx(a,setPolicy("thread","flow",conf({templates:[tpl("needs_build","Индивидуально")]})));
+  assert.equal(get(w.settings(a,"thread","flow").effective).template,"Индивидуально");
+  a=tx(a,setPolicy("thread","flow",null),setPolicy("project",projectId,conf({templates:[tpl("needs_build",null)]})));
+  assert.equal(get(w.settings(a,"thread","flow").effective).template,null);
+  a=tx(a,setPolicy("project",projectId,null));
+  assert.equal(get(w.settings(a,"thread","flow").effective).template,"Другая папка");
+  assert.equal(get(scope()).template,"Папка");
+  assert.throws(()=>tx(a,setPolicy("project",null,blank())),{code:"INVALID_POLICY_SCOPE"});
+  assert.throws(()=>tx(a,setPolicy("project","not-project",blank())),{code:"INVALID_POLICY_SCOPE"});
+});
+
+test("единое дерево: группа, проект, вложенный подпроект и поток наследуют правила по порядку",()=>{
+  const projectId="g-p-sma",other="g-p-other",sub=(id,parentId=null,p=projectId)=>({...folder(id,parentId),projectId:p});
+  let a=tx(init(),folder("work"),folder("team","work"),sub("visual"),sub("shaders","visual"),sub("other-sub",null,other),
+    {type:"project_link",cloudProjectId:projectId,folderId:"team",title:"SMA",revision:null});
+  a=tx(a,registered("old",projectId),registered("next",projectId),registered("root-chat",projectId),registered("other",other));
+  a=tx(a,thread(a,"flow","old","shaders"),thread(a,"root-flow","root-chat"),thread(a,"other-flow","other","other-sub"));
+  const get=(s,id)=>w.settings(s,"thread",id).effective.statuses.find(x=>x.id==="needs_build").template;
+  a=tx(a,setPolicy("global",null,conf({templates:[tpl("needs_build","Общее")]})),
+    setPolicy("folder","work",conf({templates:[tpl("needs_build","Работа")],maxContinuations:2})),
+    setPolicy("project",projectId,conf({templates:[tpl("needs_build","SMA")],maxContinuations:4})),
+    setPolicy("folder","visual",conf({templates:[tpl("needs_build","Визуал")],automationDisabled:true})),
+    setPolicy("folder","shaders",conf({templates:[tpl("needs_build","Шейдеры")]})));
+  assert.equal(get(a,"flow"),"Шейдеры");assert.equal(get(a,"root-flow"),"SMA");assert.equal(get(a,"other-flow"),"Общее");
+  assert.equal(w.settings(a,"folder","shaders").inherited.statuses.find(x=>x.id==="needs_build").template,"Визуал");
+  assert.equal(w.settings(a,"thread","flow").effective.maxContinuations,2);
+  assert.equal(w.settings(a,"thread","flow").effective.automationDisabled,true);
+  const ids=f=>w.page(a,{kind:"thread",...f}).items.map(x=>x.id).sort();
+  assert.deepEqual(ids({allFolders:false,folderId:"work"}),["flow","root-flow"]);
+  assert.deepEqual(ids({allProjects:false,projectId}),["flow","root-flow"]);
+  assert.deepEqual(ids({allProjects:false,projectId,allFolders:false,folderId:"visual"}),["flow"]);
+  assert.deepEqual(ids({allProjects:false,projectId,allFolders:false,folderId:"visual",subfolders:false}),[]);
+  assert.throws(()=>tx(a,sub("bad","visual",other)),{code:"PROJECT_MISMATCH"});
+  assert.throws(()=>tx(a,sub("bad","work")),{code:"PROJECT_MISMATCH"});
+  assert.throws(()=>tx(a,{type:"project_link",cloudProjectId:other,folderId:"visual",title:"Other",revision:null}),{code:"PROJECT_MISMATCH"});
+  assert.throws(()=>tx(a,thread(a,"bad","next","other-sub")),{code:"PROJECT_MISMATCH"});
+  const f=a.threads.find(t=>t.id==="flow");
+  assert.throws(()=>tx(a,{type:"thread_update",id:f.id,revision:f.revision,title:f.title,folderId:"other-sub",lifecycle:"open"}),{code:"PROJECT_MISMATCH"});
+  a=tx(a,setPolicy("thread","flow",conf({templates:[tpl("needs_build","Поток")]})));assert.equal(get(a,"flow"),"Поток");
+  a=tx(a,setPolicy("thread","flow",null));assert.equal(get(a,"flow"),"Шейдеры");
+  a=tx(a,{type:"folder_remove",id:"shaders",revision:0,moveContents:true});assert.equal(a.threads.find(t=>t.id==="flow").folderId,"visual");assert.equal(get(a,"flow"),"Визуал");
+  a=tx(a,{type:"project_link",cloudProjectId:projectId,folderId:null,title:"SMA",revision:0});
+  assert.deepEqual(ids({allFolders:false,folderId:"work"}),[]);
+  assert.equal(get(a,"flow"),"Визуал");assert.equal(w.settings(a,"thread","flow").effective.maxContinuations,4);
 });

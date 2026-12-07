@@ -1,4 +1,5 @@
 "use strict";
+const nativeNavigation = require("../../scripts/patches/lib/community-navigation.js");
 const fs=require("node:fs"),path=require("node:path");
 const {findMainProcessChunks,listWebviewScriptAssets}=require("../../scripts/patches/lib/assets.js");
 const {javascriptSourceParses}=require("../../scripts/patches/lib/javascript-syntax.js");
@@ -15,7 +16,7 @@ function bundle(names,entry,native="require"){
   return "(function(nativeRequire){const factories={"+modules+"},cache=new Map();function load(name){if(!Object.hasOwn(factories,name))return nativeRequire(name);if(cache.has(name))return cache.get(name).exports;const m={exports:{}};cache.set(name,m);factories[name](m,m.exports,load);return m.exports;}return load("+JSON.stringify("./"+entry)+");})("+native+")";
 }
 function workerSource(){
-  return "const {parentPort,workerData}=require('node:worker_threads');"+bundle(["service-worker.js","automation-service.js","archive.js","jobs.js","event-bus.js","event-sources.js","workflow-model.js","workflow-runtime.js","calendar.js","jobs-api.js","workflow-api.js","owner-console.js","protocol.js","server.js"],"service-worker.js")+".workerMain({parentPort,workerData});";
+  return "const {parentPort,workerData}=require('node:worker_threads');"+bundle(["service-worker.js","automation-service.js","archive.js","store-lock.js","jobs.js","event-bus.js","event-sources.js","workflow-model.js","workflow-runtime.js","calendar.js","jobs-api.js","workflow-api.js","owner-console.js","protocol.js","server.js"],"service-worker.js")+".workerMain({parentPort,workerData});";
 }
 function applyMain(source){
   if(source.includes(MAIN)){if(count(source,MAIN)!==1||count(source,JSON.stringify(CHANNEL))!==2||!source.includes(".createAutomationIntegration("))throw Error("Automation: partial main patch");return source;}
@@ -42,12 +43,19 @@ function applyPreload(source){
     "invoke:(sessionKey,action,params)=>"+e+".ipcRenderer.invoke("+c+",'invoke',{sessionKey,action,params})})";
   const i=m.index+m[0].length;return source.slice(0,i)+added+source.slice(i);
 }
+function applyNavigation(source){
+  const marker="communityAutomationNavV1",panel=marker+"Page",factory=marker+"Factory";
+  return nativeNavigation.applyNavigation(source,marker,c=>";var "+factory+";function "+panel+"(props){const C="+factory+"??("+factory+"="+
+    bundle(["editor-model.js","automation-ui.js","integration-settings.js"],"integration-settings.js","(name=>{throw Error('Unavailable module')})")+
+    ".createAutomationSettings("+c.react+",{Button:"+c.button+"}));return "+c.react+".createElement('section',{style:{display:'flex',flexDirection:'column',height:'100%',minWidth:0,minHeight:0,overflow:'auto',WebkitAppRegion:'no-drag'}},"+c.react+".createElement(C,{inline:true}))}"+
+    ";function "+marker+"(){return ("+nativeNavigation.renderNativeEntry.toString()+")("+c.react+","+c.dom+",{id:'automation',title:'Автоматизация',icon:'◷',available:()=>!!window.communityAutomation,Button:"+c.button+",selectTarget:("+nativeNavigation.selectNativeTarget.toString()+"),appearance:("+nativeNavigation.readNativeAppearance.toString()+"),Page:"+panel+"})}");
+}
 function applySettings(source){
   const c=settingsContract(source);if(!c)throw Error("Automation: General settings contract missing or ambiguous");
   const init=SETTINGS+"Factory";
   const component=";var "+init+";function "+SETTINGS+"(){const C="+init+"??("+init+"="+
     bundle(["editor-model.js","automation-ui.js","integration-settings.js"],"integration-settings.js","(name=>{throw Error('Unavailable module')})")+
-    ".createAutomationSettings("+c.react+"));return "+c.react+".createElement(C)}";
+    ".createAutomationSettings("+c.react+",{Button:"+c.button+"}));return "+c.react+".createElement(C)}";
   const render="(0,"+c.jsx+".jsx)("+SETTINGS+",{})";
   if(source.includes(SETTINGS)){if(count(source,component)!==1||count(source,render)!==1||!source.includes(render+","))throw Error("Automation: partial settings patch");return source;}
   return source.slice(0,c.renderInsertAt)+render+","+source.slice(c.renderInsertAt,c.componentInsertAt)+component+source.slice(c.componentInsertAt);
@@ -59,11 +67,11 @@ function planPatches(appDir,webviewDir=appDir){
   const preload=path.join(main.buildDir,"preload.js"),p={file:preload,source:fs.readFileSync(preload,"utf8")};
   const settings=one(listWebviewScriptAssets(webviewDir).map(n=>{const file=path.join(webviewDir,"webview","assets",n);return {file,source:fs.readFileSync(file,"utf8")};})
     .filter(x=>GENERAL_SETTINGS_NEEDLES.every(n=>x.source.includes(n))),"General settings asset");
-  const writes=[{...m,output:applyMain(m.source)},{...p,output:applyPreload(p.source)},{...settings,output:applySettings(settings.source)}];
+  const writes=[{...m,output:applyMain(m.source)},{...p,output:applyPreload(p.source)},{...settings,output:applySettings(settings.source)},nativeNavigation.navigationPlan(webviewDir,applyNavigation)];
   const changed=writes.filter(x=>x.source!==x.output);
   if(changed.length&&changed.length!==writes.length)throw Error("Automation: partial integration");
   for(const x of changed)if(!javascriptSourceParses(x.output))throw Error("Automation: invalid patched JavaScript: "+path.basename(x.file));
   return writes;
 }
 function patchExtracted(dir){const changed=planPatches(dir).filter(x=>x.source!==x.output);for(const x of changed)fs.writeFileSync(x.file,x.output,"utf8");return {changed:changed.length>0};}
-module.exports={workerSource,applyMain,applyPreload,applySettings,planPatches,descriptors:[{id:"automation-center",phase:"extracted-app:pre-webview",order:21010,ciPolicy:"opt-in",apply:patchExtracted}]};
+module.exports={workerSource,applyMain,applyPreload,applySettings,applyNavigation,planPatches,descriptors:[{id:"automation-center",phase:"extracted-app:pre-webview",order:21010,ciPolicy:"opt-in",apply:patchExtracted}]};

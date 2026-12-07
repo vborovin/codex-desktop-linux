@@ -118,7 +118,7 @@ function inspect(s,ix,event,policyFor){
   let reason="LIVE_ADAPTER_UNAVAILABLE";
   if(!c||c.id!==r.ref||t.revision!==r.threadRevision||track?.epoch!==r.epoch||c.revision!==r.conversationRevision||(c.projection?.answer?.key??null)!==r.answerKey||
     effective.digest!==r.policyDigest)reason="STALE_EVENT";
-  else if(t.lifecycle!=="open"||c.visibility!=="normal"||c.availability!=="available"||
+  else if(t.lifecycle!=="open"||c.visibility!=="normal"||c.availability!=="available"||c.closure||c.nativeObservation||
     effective.automationDisabled||effective.maxContinuations===0)reason="POLICY_BLOCKED";
   else if(event.name!==NAMES[0]||!c.projection||c.projection.transport!=="completed"||c.override!==null||
     c.projection.semantic.kind!=="classified"||c.projection.semantic.status!=="continue")reason="MANUAL_REQUIRED";

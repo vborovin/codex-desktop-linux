@@ -2,6 +2,7 @@
 const fs=require("node:fs"),path=require("node:path"),{randomUUID}=require("node:crypto");
 const m=require("../chatgpt-local-history/archive-model.js");
 const model=require("./workspace-model.js");
+const {acquireStoreLock}=require("./store-lock.js");
 const fail=m.fail,copy=v=>JSON.parse(JSON.stringify(v)),uid=()=>process.getuid();
 function dirCheck(dir,create=false){
   let created=false;
@@ -32,7 +33,10 @@ function openWorkspace({root,identity,guard}={}){
   guard();const owner=model.ownerKey(identity);dirCheck(root,true);syncDir(path.dirname(root));
   const dir=path.join(root,owner),newAccount=dirCheck(dir,true);syncDir(root);
   const lock=path.join(dir,".writer.lock"),file=path.join(dir,"workspace.json");
-  let fd;try{fd=fs.openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")fail("WORKSPACE_BUSY");throw e;}
+  // Фоновый worker держит блокировку весь сеанс. Ядро освобождает ее
+  // при аварийном завершении процесса; старый пустой lock не удаляем.
+  let release;try{release=acquireStoreLock(lock,fail,"WORKSPACE_BUSY","WORKSPACE_UNAVAILABLE");}
+  catch(e){if(e.code==="LEGACY_STORE_LOCK")fail("WORKSPACE_BUSY");throw e;}
   let data,closed=false,poisoned=false,revoked=false;
   function check(){if(closed||revoked)fail("SESSION_CHANGED");if(poisoned)fail("WORKSPACE_UNAVAILABLE");try{guard();}catch{revoked=true;fail("SESSION_CHANGED");}}
   function commit(next){
@@ -45,7 +49,7 @@ function openWorkspace({root,identity,guard}={}){
     }catch(e){poisoned=true;throw e;}
     finally{if(out!==undefined)fs.closeSync(out);if(created)fs.unlinkSync(tmp);}
   }
-  function close(){if(closed)return;closed=true;fs.closeSync(fd);fs.unlinkSync(lock);}
+  function close(){if(closed)return;closed=true;release();}
   try{
     check();data=read(file,owner);
     if(data===null){
@@ -64,11 +68,12 @@ function openWorkspace({root,identity,guard}={}){
     eventOutbox(){check();const v=model.eventOutbox(data);check();return v;},
     inspectEvent(event){check();const v=model.inspectEvent(data,event);check();return v;},
     continuationView(id){check();const v=model.continuationView(data,id);check();return v;},
+    pendingTransfers(){check();const v=model.pendingTransfers(data);check();return v;},
     continuationTarget(id,conversationId){check();const v=model.continuationTarget(data,id,conversationId);check();return v;},
     capsuleDetail(threadId,id){check();const v=model.capsuleDetail(data,threadId,id);check();return v;},
     settings(scope,id){check();const v=model.settings(data,scope,id);check();return v;},
     archiveContexts(rows){check();const items=model.archiveContexts(data,rows);check();return {revision:data.revision,items};},
-    archiveDigests(ids){check();if(!Array.isArray(ids)||ids.length>model.LIMITS.page||ids.some(x=>typeof x!=="string"||!x.trim()||x.length>1024))fail("INVALID_PAGE");
+    archiveDigests(ids){check();if(!Array.isArray(ids)||ids.length>model.LIMITS.chats||ids.some(x=>typeof x!=="string"||!x.trim()||x.length>1024))fail("INVALID_PAGE");
       const wanted=new Set(ids),items=data.chats.filter(c=>wanted.has(c.conversationId)).map(c=>({
         conversationId:c.conversationId,canonicalSha256:c.projection?.archive?.canonicalSha256??null,
         observed:c.projection?.freshness==="observed"}));check();return {revision:data.revision,items};},

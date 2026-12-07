@@ -61,22 +61,36 @@ async function saveSelectedChat({ scope, auth, request, selection, bridge, notif
     const startedAt = now();
     const payload = await request.safeGet("/conversation/{conversation_id}", options);
     check();
-    if (payload?.conversation_id !== conversationId || payload.pagination != null ||
-        payload.page_info != null || !payload.mapping || payload.is_temporary_chat === true ||
-        payload.is_do_not_remember === true || payload.is_read_only === true ||
-        ["tpp", "flora"].includes(payload.conversation_origin)) reject("INELIGIBLE_CHAT");
+    // Различаем несовместимость ответа и ограничения самого чата.
+    // Не выводим содержимое payload, ID, заголовки запросов или данные владельца.
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) reject("HISTORY_INVALID_RESPONSE");
+    if (typeof payload.conversation_id !== "string") reject("HISTORY_ID_MISSING");
+    if (payload.conversation_id !== conversationId) reject("HISTORY_ID_MISMATCH");
+    if (payload.pagination != null || payload.page_info != null || Array.isArray(payload.messages)) reject("PARTIAL_HISTORY");
+    if (!payload.mapping || typeof payload.mapping !== "object" || Array.isArray(payload.mapping)) reject("HISTORY_MAPPING_MISSING");
+    if (payload.is_temporary_chat === true || payload.is_temporary === true ||
+        payload.is_ephemeral === true || payload.history_off === true ||
+        payload.is_do_not_remember === true) reject("INELIGIBLE_TEMPORARY");
+    // Read-only ограничивает продолжение беседы, а не сохранение ее истории.
+    if (["tpp", "flora"].includes(payload.conversation_origin)) reject("INELIGIBLE_ORIGIN");
+    if (payload.context_scopes != null && (!Array.isArray(payload.context_scopes) ||
+        payload.context_scopes.some(value => value !== "GLOBAL"))) reject("INELIGIBLE_CONTEXT");
+    if (payload.owner?.user_id != null && payload.owner.user_id !== principal.userId) reject("INELIGIBLE_OWNER");
     if (typeof payload.gizmo_id === "string" && payload.gizmo_id.startsWith("g-p-") ?
         payload.gizmo_id !== projectId : projectId !== null) reject("PROJECT_MISMATCH");
     // Повторная проверка состояния не раньше чем через секунду после начала GET.
-    if ([3, 5, 6, 7].includes(payload.async_status) ||
-        Object.values(payload.mapping).some(node => node?.message?.status === "in_progress")) reject("STREAMING_OR_UNKNOWN");
+    // В закрытой беседе могут остаться признаки прерванной генерации.
+    // Для нее решающим остается отдельный серверный stream_status.
+    if (payload.is_read_only !== true && ([3, 5, 6, 7].includes(payload.async_status) ||
+        Object.values(payload.mapping).some(node => node?.message?.status === "in_progress"))) reject("STREAMING_OR_UNKNOWN");
     const remaining = Math.max(0, 1000 - (now() - startedAt));
     if (remaining) await new Promise(resolve => setTimeout(resolve, remaining));
     check();
     stage = "FETCH_STATUS";
     const status = await request.safeGet("/conversation/{conversation_id}/stream_status", options);
     check();
-    if (!["COMPLETE", "FAILURE"].includes(status?.status)) reject("STREAMING_OR_UNKNOWN");
+    if (status?.status === "IS_STREAMING") reject("STREAMING_ACTIVE");
+    if (!["COMPLETE", "FAILURE"].includes(status?.status)) reject("STREAM_STATUS_UNKNOWN");
     // Не доверяем ревизиям до реальной приемки облачной схемы.
     stage = "SERIALIZE";
     const detail = { conversationId, projectId, completeness: "full", temporary: false, streaming: false,
@@ -92,7 +106,10 @@ async function saveSelectedChat({ scope, auth, request, selection, bridge, notif
     return true;
   } catch (error) {
     const http = error?.responseStatus ?? error?.status;
-    const code = ["ACCOUNT_CHANGED", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "STREAMING_OR_UNKNOWN",
+    const code = ["ACCOUNT_CHANGED", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "STREAMING_OR_UNKNOWN", "STREAMING_ACTIVE", "STREAM_STATUS_UNKNOWN",
+      "HISTORY_INVALID_RESPONSE", "HISTORY_ID_MISSING", "HISTORY_ID_MISMATCH", "PARTIAL_HISTORY",
+      "HISTORY_MAPPING_MISSING", "INELIGIBLE_TEMPORARY",
+      "INELIGIBLE_ORIGIN", "INELIGIBLE_CONTEXT", "INELIGIBLE_OWNER",
       "PAYLOAD_LIMIT", "AUTH_UNAVAILABLE", "AUTH_SCOPE_WATCH_UNAVAILABLE", "AUTH_SCOPE_WATCH_CONTRACT"].includes(error?.code) ? error.code :
       Number.isInteger(http) && http >= 400 && http <= 599 ? "HTTP_" + http :
       error?.name === "AbortError" ? "CANCELLED" : "SAVE_FAILED";

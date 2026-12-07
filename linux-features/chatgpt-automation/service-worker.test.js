@@ -36,5 +36,21 @@ test("реальный worker: локальный сервис, нативное
   assert.equal(state,"succeeded");assert.equal(focus,1);
   Atomics.store(new Int32Array(revocation),0,1);w.postMessage({kind:"revoke"});assert.equal(await exited,0);
   const account=fs.readdirSync(root)[0],names=fs.readdirSync(path.join(root,account));
-  assert.ok(!names.some(n=>n.endsWith(".lock")));
+  assert.deepEqual(names.filter(n=>n.endsWith(".lock")).sort(),[".events.lock",".workflows.lock",".writer.lock"]);
+  const {acquireStoreLock}=require("./store-lock.js");
+  for(const name of names.filter(n=>n.endsWith(".lock"))){
+    const release=acquireStoreLock(path.join(root,account,name),code=>{throw Error(code);},"BUSY","UNAVAILABLE");
+    release();
+  }
+});
+
+test("реальный worker: старый writer lock возвращает точную причину и не удаляется",{skip:process.platform!=="linux",timeout:15000},async t=>{
+  const parent=fs.mkdtempSync(path.join(os.tmpdir(),"automation-busy-")),root=path.join(parent,"state"),
+    principal={accountId:"account",userId:"user"},owner=require("node:crypto").createHash("sha256").update(JSON.stringify([principal.accountId,principal.userId])).digest("hex");
+  const dir=path.join(root,owner);fs.mkdirSync(root,{mode:0o700});fs.mkdirSync(dir,{mode:0o700});
+  const lock=path.join(dir,".writer.lock");fs.writeFileSync(lock,"",{mode:0o600});
+  const w=new Worker(workerSource(),{eval:true,workerData:{root,principal,revocation:new SharedArrayBuffer(4),serve:false,grants:["ui.navigate"]}});
+  const exited=new Promise(r=>w.once("exit",r));t.after(async()=>{w.postMessage({kind:"revoke"});await exited;fs.rmSync(parent,{recursive:true,force:true});});
+  const result=await new Promise((resolve,reject)=>{w.on("message",m=>{if(m.kind==="failed"||m.kind==="ready")resolve(m);});w.once("error",reject);});
+  assert.deepEqual(result,{kind:"failed",code:"LEGACY_STORE_LOCK"});assert.equal(await exited,0);assert.ok(fs.existsSync(lock));
 });

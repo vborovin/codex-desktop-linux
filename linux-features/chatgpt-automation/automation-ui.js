@@ -3,7 +3,7 @@
 const editor=require("./editor-model.js");
 // Компонент не получает Electron, токен, файловый путь или универсальный RPC.
 // bridge.invoke связывается только с ownerConsole через проверенный IPC в A02b.
-function createAutomationCenter(React){
+function createAutomationCenter(React,{Button}={}){
   const h=React.createElement;
   const {useState,useEffect,useRef}=React;
   const styles={
@@ -27,7 +27,8 @@ function createAutomationCenter(React){
   const date=v=>Number.isSafeInteger(v)?new Date(v).toLocaleString("ru-RU"):"-";
   const json=v=>JSON.stringify(v,null,2);
   const items=p=>Array.isArray(p?.items)?p.items:[];
-  const btn=(label,fn,disabled=false,extra={})=>h("button",{type:"button",style:styles.button,disabled,onClick:fn,...extra},label);
+  const btn=(label,fn,disabled=false,extra={})=>h(Button??"button",{type:"button",
+    ...(Button?{color:"secondary",size:"actionSm"}:{style:styles.button}),disabled,onClick:fn,...extra},label);
   const row=(...children)=>h("div",{style:styles.row},...children);
   const card=(title,...children)=>h("section",{style:styles.card},h("strong",null,title),...children);
   const small=v=>h("span",{style:styles.muted},v);
@@ -114,7 +115,7 @@ function createAutomationCenter(React){
       row(btn("Проверить",()=>void onValidate(text()),busy),btn("Сохранить",()=>void onSave(text(),draft.digest,draft.originalId),busy)));
   }
   function CenterSession({bridge}){
-    const [tab,setTab]=useState("overview"),[data,setData]=useState(null),[offset,setOffset]=useState(0),
+    const [tab,setTab]=useState("workflows"),[data,setData]=useState(null),[offset,setOffset]=useState(0),
       [busy,setBusy]=useState(false),[error,setError]=useState(null),[notice,setNotice]=useState(null),
       [draft,setDraft]=useState(null),[detail,setDetail]=useState(null),[interval,setIntervalValue]=useState("1000"),
       [request,setRequest]=useState(null),[sessionLost,setSessionLost]=useState(false);
@@ -175,7 +176,7 @@ function createAutomationCenter(React){
       const r=await invoke("start",{id,requestId:req});setNotice("Запуск: "+r.id);await refresh();
     });}
     const o=data?.overview,p=data?.page,permissions=data?.permissions;
-    const tabs=[["overview","Обзор"],["workflows","Сценарии"],["runs","Запуски"],["jobs","Очередь"],
+    const tabs=[["workflows","Сценарии"],["overview","Обзор"],["runs","Запуски"],["jobs","Очередь"],
       ["runHistory","Архив запусков"],["jobHistory","Архив заданий"],["events","События"],["permissions","Разрешения"]];
     const runRows=(archive)=>items(p).map(r=>card(r.workflowId+" - "+state(r.state),
       small(date(r.updatedAt)),code(r.id),r.reason&&small(r.reason),
@@ -186,9 +187,8 @@ function createAutomationCenter(React){
         btn("Отменить",()=>action("cancelJob",{id:j.id}),busy||!["queued","running"].includes(j.state)))));
     if(sessionLost)return h("p",{role:"alert"},"Сессия отозвана. Откройте новую доверенную сессию.");
     return h("main",{style:styles.root},
-      row(h("h2",{style:{margin:0,flex:1,fontSize:20}},"Автоматизация"),btn("Обновить",()=>perform(()=>refresh()),busy)),
-      h("p",{style:styles.muted},"ChatGPT Community. Локальное управление. Отправка сообщений не поддерживается."),
-      row(...tabs.map(([v,label])=>btn(label,()=>changeTab(v),busy, {key:v,"aria-pressed":tab===v}))),
+      row(...tabs.map(([v,label])=>btn(label,()=>changeTab(v),busy, {key:v,"aria-pressed":tab===v})),
+        h("span",{style:{flex:1}}),btn("Обновить",()=>perform(()=>refresh()),busy)),
       h("div",{role:"status","aria-live":"polite"},busy?"Выполняется операция...":notice??(o?state(o.state):"Нет данных")),
       error&&h("div",{role:"alert"}, "Ошибка: "+error),
       data?.tab===tab&&tab==="overview"&&h("div",{style:{display:"grid",gap:12}},

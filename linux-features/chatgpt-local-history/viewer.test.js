@@ -12,8 +12,9 @@ const { ArchiveStore } = require("./archive-store.js");
 const { createArchiveWorkerStore } = require("./archive-worker.js");
 const { workerSource, applyPreload } = require("./patch.js");
 const { catalog, conversationPage, messageView } = require("./viewer-model.js");
-const { createViewerService, allowedUrl, ORIGIN, CSP } = require("./viewer-service.js");
-const { viewerScript } = require("./viewer-ui.js");
+const { createViewerService } = require("./viewer-service.js");
+const { staticBody,renderEmbeddedPanel } = require("./embedded-panel.js");
+const { createMessageRenderer } = require("./viewer-ui.js");
 
 const identity = { accountId: "test-account", userId: "test-user" };
 const other = { ...identity, userId: "other-user" };
@@ -119,86 +120,53 @@ test("read-only worker не может писать и возвращает то
   await assert.rejects(worker.viewerPage(identity, { key: f.key }), { code: "ACCOUNT_CHANGED" });
 });
 
-test("изолированный сеанс обслуживает только локальные GET и закрывается при смене аккаунта", async t => {
-  let protocolHandler, networkHandler, options, window;
-  const f = fixture(t);
-  f.store.saveConversation(identity, detail());
-  const session = new EventEmitter();
-  Object.assign(session, { setPermissionRequestHandler(fn) { this.permission = fn; },
-    setPermissionCheckHandler(fn) { this.check = fn; },
-    webRequest: { onBeforeRequest(fn) { networkHandler = fn; } },
-    protocol: { handle(scheme, fn) { assert.equal(scheme, "https"); protocolHandler = fn; },
-      unhandle() { protocolHandler = null; } },
-    clearStorageData: async () => {} });
-  class BrowserWindow extends EventEmitter {
-    static fromWebContents() { return { isFocused: () => true }; }
-    constructor(opts) {
-      super(); options = opts; window = this;
-      this.webContents = new EventEmitter();
-      this.webContents.setWindowOpenHandler = fn => { this.openHandler = fn; };
-      this.dead = false;
-    }
-    isDestroyed() { return this.dead; }
-    destroy() { this.dead = true; this.emit("closed"); }
-    async loadURL(url) { assert.equal(url, ORIGIN + "/"); }
-    show() {}
-    focus() {}
-  }
-  const sender = new EventEmitter();
-  sender.mainFrame = {}; sender.isDestroyed = () => false;
-  const event = { sender, senderFrame: sender.mainFrame };
-  let owner = identity, changed;
-  const client = {
-    captureRequestLifetime: () => () => {},
-    getCachedAuthenticatedPrincipal: () => owner,
-    registerInternalAuthenticatedPrincipalChangeHandler: fn => { changed = fn; return () => { changed = null; }; },
-  };
-  const service = createViewerService({ electron: { BrowserWindow,
-    session: { fromPartition(partition) { assert.ok(!partition.startsWith("persist:")); return session; } } },
-    verifySender: () => client, workerSource: workerSource(),
-    makeStore: args => createArchiveWorkerStore({ ...args, root: f.root }) });
-  t.after(async () => { window?.destroy(); await delay(50); });
-  assert.deepEqual(await service.open(event, client), { ok: true });
-  assert.equal(options.webPreferences.sandbox, true);
-  assert.equal(options.webPreferences.nodeIntegration, false);
-  assert.equal(options.webPreferences.preload, undefined);
-  assert.equal(session.check(), false);
-  assert.equal(session.check(window.webContents, "clipboard-read"), false);
-  assert.equal(session.check(window.webContents, "clipboard-sanitized-write"), true);
-  assert.equal(session.check({}, "clipboard-sanitized-write"), false);
-  assert.deepEqual(window.openHandler(), { action: "deny" });
-  const block = (url, method = "GET") => { let result; networkHandler({ url, method }, v => { result = v.cancel; }); return result; };
-  assert.equal(block("https://example.org/"), true);
-  assert.equal(block("file:///etc/passwd"), true);
-  assert.equal(block(ORIGIN + "/api/page", "POST"), true);
-  assert.equal(block(ORIGIN + "/api/page"), false);
-  assert.equal(allowedUrl("https://local-history.invalid.evil.example/api/page"), false);
-  const html = await protocolHandler(new Request(ORIGIN + "/"));
-  assert.equal(html.headers.get("content-security-policy"), CSP);
-  assert.match(await html.text(), /Локальная история ChatGPT/);
-  const js = await protocolHandler(new Request(ORIGIN + "/viewer.js"));
-  const script = await js.text();
-  assert.equal(js.headers.get("content-security-policy"), CSP);
-  assert.doesNotThrow(() => new Function(script));
-  assert.match(script, /function localExpressions\(/);
-  assert.match(script, /function localInteractive\(/);
-  assert.match(script, /function checklistRuntime\(/);
-  const page = await protocolHandler(new Request(ORIGIN + "/api/page?key=" + f.key));
-  assert.equal((await page.json()).value.messages[1].text, "**Ответ**");
-  assert.equal((await protocolHandler(new Request("https://example.org/"))).status, 403);
-  const old = protocolHandler;
-  owner = other; changed();
-  assert.equal(window.dead, true);
-  assert.equal((await old(new Request(ORIGIN + "/api/catalog"))).status, 403);
+test("встроенная история: реальные read-only страницы без модалки, привязка token и отзыв",async t=>{
+  const f=fixture(t);f.store.saveConversation(identity,detail());
+  const sender=new EventEmitter(),parent=new EventEmitter(),app=new EventEmitter();
+  Object.assign(sender,{mainFrame:{},isDestroyed:()=>false,getURL:()=>"app://-/settings",send:(channel,token)=>notices.push([channel,token])});
+  Object.assign(parent,{webContents:sender,isDestroyed:()=>false,isFocused:()=>true});
+  let principal=identity;const notices=[],changes=new Set(),connections=new Set();
+  const subscribe=set=>fn=>{set.add(fn);return()=>set.delete(fn);};
+  const client={captureRequestLifetime:()=>()=>{},getCachedAuthenticatedPrincipal:()=>principal,
+    registerInternalAuthenticatedPrincipalChangeHandler:subscribe(changes),registerInternalConnectionStateHandler:subscribe(connections)};
+  let store;const service=createViewerService({electron:{app,BrowserWindow:{fromWebContents:()=>parent},
+    dialog:{showMessageBox:async()=>assert.fail("Лишний диалог")}},verifySender:()=>client,workerSource:workerSource(),
+    makeStore:args=>(store=createArchiveWorkerStore({...args,root:f.root}))});
+  const event={sender,senderFrame:sender.mainFrame},handle=(op,value,e=event)=>service.handle(e,op,value);
+  const opened=await handle("open");assert.equal(opened.ok,true);const token=opened.token;
+  t.after(async()=>{try{await handle("close",{token});}catch{}});
+  const invoke=(action,params={},e=event)=>handle("invoke",{token,action,params},e);
+  assert.equal((await handle("status",{token})).ok,true);
+  assert.equal((await handle("status",{token:"x".repeat(36)})).code,"SESSION_CHANGED");
+  assert.equal((await invoke("catalog",{offset:0,search:"",project:""},{...event,senderFrame:{}})).code,"UNTRUSTED_WINDOW");
+  assert.equal((await invoke("saveConversation",{})).code,"INVALID_OPERATION");
+  assert.equal((await invoke("catalog",{offset:0,search:"",project:"",accountId:"other"})).code,"INVALID_PARAMS");
+  const rows=await invoke("catalog",{offset:0,search:"",project:""});assert.equal(rows.value.total,1);
+  const page=await invoke("page",{offset:0,key:f.key});assert.equal(page.value.messages[1].text,"**Ответ**");
+  principal=other;for(const fn of [...changes])fn();
+  assert.equal((await handle("status",{token})).code,"SESSION_CHANGED");
+  assert.deepEqual(notices.at(-1),["community:local-history-v1:revoked",token]);
+  assert.equal(changes.size+connections.size,0);
+  await store.close();
+});
+test("статическая разметка встроенной панели не принимает произвольные элементы",()=>{
+  const {HTML}=require("../chatgpt-workspace-manager/dashboard-ui.js");
+  assert.ok(staticBody(HTML).length>0);
+  for(const body of ['<script>x</script>','<img src="remote">','<div onclick="x">x</div>','<a href="x">x</a>','<div>'])
+    assert.throws(()=>staticBody("<body>"+body+"</body>"));
+  const source=renderEmbeddedPanel.toString();
+  assert.doesNotMatch(source,/innerHTML|eval\(|fetch\(|new BrowserWindow/);
 });
 
 test("код интерфейса синтаксически корректен и не содержит HTML-инъекции", () => {
-  const script = viewerScript.toString();
+  const script = createMessageRenderer.toString();
   assert.doesNotThrow(() => new Function("(" + script + ")"));
   assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML|eval\(/);
   assert.match(script, /textContent/);
   const preload = applyPreload('e.contextBridge.exposeInMainWorld("codexWindowType",t),e.contextBridge.exposeInMainWorld("electronBridge",n)');
   assert.match(preload, /openViewer:\(\)=>e\.ipcRenderer\.invoke\("community:local-history-v1","openViewer"\)/);
+  assert.match(preload, /viewerInvoke:/);
+  assert.match(preload, /onViewerRevoked:/);
 });
 
 

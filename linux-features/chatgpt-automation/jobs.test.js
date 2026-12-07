@@ -68,9 +68,8 @@ test("конкурирующий писатель и изоляция аккау
 test("авария после записи running: следующий процесс не переигрывает действие",linux,async t=>{
   const f=fixture(t);const source=`const {openJobs}=require(${JSON.stringify(require.resolve("./jobs.js"))}); const j=openJobs({root:process.argv[1],principal:${JSON.stringify(principal)},authorize:()=>true,execute:()=>process.exit(42)}); j.submit(${JSON.stringify(focus("crash"))});j.submit(${JSON.stringify(focus("next"))});j.runNext();`;
   const child=spawnSync(process.execPath,["-e",source,f.root],{timeout:10000});assert.equal(child.status,42);
-  assert.throws(()=>f.start(),{code:"JOB_STORE_BUSY"});
-  // PID дочернего процесса уже завершен. Снимаем stale lock только в тестовом каталоге.
-  fs.unlinkSync(path.join(f.dir(),".writer.lock"));const j=f.start();
+  // Ядро освобождает блокировку после выхода дочернего процесса.
+  assert.ok(fs.existsSync(path.join(f.dir(),".writer.lock")));const j=f.start();
   assert.deepEqual(j.list().map(x=>x.state),["unknown","queued"]);assert.equal((await j.runNext()).key,"next");
   assert.equal(j.submit(focus("crash")).state,"unknown");
 });

@@ -3,6 +3,7 @@
 const fs=require("node:fs"),path=require("node:path");
 const {createHash,randomUUID}=require("node:crypto");
 const {spawnSync}=require("node:child_process");
+const {acquireStoreLock}=require("./store-lock.js");
 const MAX_FILE=1024*1024,MAX_MAILBOX=256*1024,MAX_MESSAGES=1024,MAX_STATE=16*1024;
 const KEY=/^[A-Za-z0-9_-]{1,128}$/,HEX=/^[0-9a-f]{64}$/;
 const NAMES=Object.freeze({file:"file.changed",git:"git.head.changed",mailbox:"mailbox.changed"});
@@ -130,8 +131,8 @@ function openEventSource({root,principal,config,bus,guard}={}){
   guard();privateDir(root);const account=path.join(root,owner);privateDir(account,true);
   const dir=path.join(account,"sources");privateDir(dir,true);
   const stem=hash(c.id),file=path.join(dir,stem+".json"),lock=path.join(dir,stem+".lock");
-  const publisher=bus.publisher(c.id);let fd;
-  try{fd=fs.openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")fail("SOURCE_BUSY");throw e;}
+  const publisher=bus.publisher(c.id);
+  const releaseLock=acquireStoreLock(lock,fail,"SOURCE_BUSY","SOURCE_UNAVAILABLE");
   let data,closed=false,poisoned=false,busy=false;
   function usable(){if(closed||poisoned)fail("SOURCE_UNAVAILABLE");guard();}
   function busLast(){usable();const last=bus.sourceStatus(c.id)?.last;if(!num(last))fail("SOURCE_SEQUENCE_MISMATCH");return last;}
@@ -143,7 +144,7 @@ function openEventSource({root,principal,config,bus,guard}={}){
     usable();try{write(dir,file,owner,configHash,next);data=next;}catch{poisoned=true;fail("SOURCE_UNAVAILABLE");}
   }
   try{data=read(file,owner,configHash);checkSequence();commit(data);}
-  catch(e){fs.closeSync(fd);fs.unlinkSync(lock);throw e;}
+  catch(e){releaseLock();throw e;}
   function status(){usable();return {id:c.id,type:c.type,last:data.last,initialized:data.baseline!==null,pending:data.pending!==null};}
   function flush(){
     const p=data.pending;
@@ -168,7 +169,7 @@ function openEventSource({root,principal,config,bus,guard}={}){
       return {state:"published",event:flush()};
     }finally{busy=false;}
   }
-  function close(){if(closed)return;if(busy)fail("SOURCE_BUSY");closed=true;fs.closeSync(fd);fs.unlinkSync(lock);}
+  function close(){if(closed)return;if(busy)fail("SOURCE_BUSY");closed=true;releaseLock();}
   return Object.freeze({ownerKey:owner,poll,status,close});
 }
 module.exports={openEventSource,sourceRegistration,MAX_FILE,MAX_MAILBOX,MAX_MESSAGES};

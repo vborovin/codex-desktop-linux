@@ -52,6 +52,17 @@ test("несколько видимых assistant после user и повто�
   d.payload.mapping.a2.message.id="a";
   assert.equal(archive(d).semantic.reason,"AMBIGUOUS_MESSAGE_ID");
 });
+test("финальная реплика после промежуточного отчета определяется без склейки",()=>{
+  const d=detail();
+  d.payload.mapping.a.message.end_turn=false;
+  const final={...message("a2","assistant",wsp("needs_review")),status:"finished_successfully",end_turn:true};
+  append(d,"a","a2",final);
+  assert.equal(archive(d).semantic.status,"needs_review");
+  assert.equal(archive(d).answer.messageId,"a2");
+  assert.equal(observe(d,{messageId:"a2"}).semantic.status,"needs_review");
+  d.payload.mapping.a.message.end_turn=true;
+  assert.equal(archive(d).semantic.reason,"AMBIGUOUS_ASSISTANT_TURN");
+});
 test("полные текстовые parts и fallback: конфликт не классифицируется",()=>{
   const d=detail(),a=d.payload.mapping.a.message;
   a.content.parts=["Введение",wsp("continue")];assert.equal(archive(d).semantic.status,"continue");
@@ -63,6 +74,25 @@ test("полные текстовые parts и fallback: конфликт не �
   assert.equal(archive(d).semantic.reason,"UNSUPPORTED_FALLBACK");
   delete a.metadata;a.content={content_type:"multimodal_text",parts:[wsp("continue"),{asset_pointer:"file"}]};
   assert.equal(archive(d).semantic.reason,"UNSUPPORTED_CONTENT");
+});
+test("разное оформление DIL и Markdown не конфликтует при совпадающем WSP",()=>{
+  const d=detail(),a=d.payload.mapping.a.message;
+  const raw=wsp("needs_review"),fallback=raw.replace("Ответ","**Ответ**");
+  a.content.parts=[raw];a.metadata={model_dil_v2:{fallbackMarkdownVersion:1,fallbackMarkdown:fallback}};
+  assert.equal(archive(d).semantic.status,"needs_review");
+  assert.equal(observe(d).semantic.status,"needs_review");
+  const key=archive(d).answer.key;
+  a.content.parts=["Представление без WSP"];
+  assert.equal(archive(d).answer.key,key);
+  assert.equal(archive(d).semantic.status,"needs_review");
+  a.content.parts=[raw];a.metadata.model_dil_v2.fallbackMarkdown="Представление без WSP";
+  assert.equal(archive(d).semantic.status,"needs_review");
+  a.content.parts=["Обычный ответ"];
+  assert.equal(archive(d).semantic.reason,"NO_BLOCK");
+  a.content.parts=[raw];a.metadata.model_dil_v2.fallbackMarkdown=wsp("needs_review").replace("Сводка","Другая сводка");
+  assert.equal(archive(d).semantic.reason,"CONFLICTING_TEXT_PROJECTIONS");
+  a.metadata.model_dil_v2.fallbackMarkdown=wsp("needs_review").replace('"wsp":1','"wsp":2');
+  assert.equal(archive(d).semantic.reason,"CONFLICTING_TEXT_PROJECTIONS");
 });
 test("старые снимки совместимы, FAILURE сохраняется и блокирует классификацию",()=>{
   const d=detail();assert.equal(archive(d).archive.streamStatus,null);
@@ -87,8 +117,11 @@ test("проверка аккаунта, целостности, проекта 
   const e=entry();e.snapshot.payload.title="Подмена";
   assert.throws(()=>projectArchive({identity,key,entry:e}),{code:"ARCHIVE_INTEGRITY"});
   const d=detail();d.payload.is_read_only=true;
-  assert.throws(()=>archive(d),{code:"INELIGIBLE_CONTEXT"});
-  d.payload.is_read_only=false;d.payload.owner={user_id:"other"};
+  const archived=archive(d);
+  assert.equal(archived.semantic.status,"continue");assert.equal(archived.actionable,false);
+  assert.equal(archived.freshness,"archive_only");
+  assert.throws(()=>observe(d),{code:"INELIGIBLE_CONTEXT"});
+  d.payload.owner={user_id:"other"};
   assert.throws(()=>archive(d),{code:"INELIGIBLE_CONTEXT"});
 });
 function fixture(){

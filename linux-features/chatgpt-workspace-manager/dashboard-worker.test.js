@@ -12,7 +12,7 @@ test("реальный worker сохраняет индекс и освобож�
   const o=await s.invoke("organization",{});assert.equal(o.ok,true);assert.equal(o.result.metadata.revision,0);
   assert.equal((await s.invoke("folderCreate",{revision:0,parentId:null,name:"Работа"})).ok,true);
   await s.close();
-  assert.equal(fs.existsSync(path.join(root,ownerKey(identity),".writer.lock")),false);
+  assert.equal(fs.readFileSync(path.join(root,ownerKey(identity),".writer.lock"),"utf8"),"community-flock-v1\n");
   s=open();await s.started;
   assert.equal((await s.invoke("organization",{})).result.folders[0].name,"Работа");await s.close();
 });

@@ -1,14 +1,23 @@
 "use strict";
 
+const nativeNavigation = require("../../scripts/patches/lib/community-navigation.js");
 const fs = require("node:fs");
 const path = require("node:path");
 const { findMatchingBrace, escapeRegExp } = require("../../scripts/patches/lib/minified-js.js");
 const { findMainProcessChunks, listWebviewScriptAssets } = require("../../scripts/patches/lib/assets.js");
 const { javascriptSourceParses } = require("../../scripts/patches/lib/javascript-syntax.js");
 const { saveSelectedChat } = require("./manual-adapter.js");
+const { nativeObservationContract } = require("./native-cache-contract.js");
+const { startNativeArchiveObserver } = require("./native-archive-observer.js");
 const { CHANNEL } = require("./ipc-adapter.js");
 const { archiveWorkerMain } = require("./archive-worker.js");
 const { renderHistorySettings } = require("./settings-ui.js");
+const { CSS:viewerCSS,createMessageRenderer } = require("./viewer-ui.js");
+const { createNativeViewer } = require("./native-viewer.js");
+const { localExpressions } = require("./viewer-expressions.js");
+const { localInteractive } = require("./viewer-interactive.js");
+const { checklistRuntime } = require("./viewer-checklist.js");
+const { safeSvgAttribute } = require("./viewer-visuals.js");
 const { GENERAL_SETTINGS_NEEDLES, settingsContract } = require("../../scripts/patches/lib/general-settings.js");
 
 const ID = "[A-Za-z_$][\\w$]*";
@@ -42,11 +51,12 @@ function workerSource() {
   return "const {parentPort,workerData}=require('node:worker_threads');const {ArchiveStore}=" +
     moduleBundle(["archive-model.js", "archive-store.js"], "archive-store.js") + ";const viewer=" +
     moduleBundle(["archive-model.js", "viewer-expressions.js", "viewer-visuals.js", "viewer-interactive.js", "viewer-checklist.js", "viewer-model.js"], "viewer-model.js") + ";(" +
-    archiveWorkerMain.toString() + ")({parentPort,workerData,ArchiveStore,viewer});";
+    archiveWorkerMain.toString() + ")({parentPort,workerData,ArchiveStore,viewer,nativeArchive:"+
+    moduleBundle(["archive-model.js","eligibility.js","native-archive-append.js"],"native-archive-append.js")+"});";
 }
 function runtimeSource() {
   return moduleBundle(["archive-model.js", "archive-store.js", "sync-engine.js", "cloud-adapter.js",
-    "archive-worker.js", "bulk-service.js", "viewer-expressions.js", "viewer-visuals.js", "viewer-interactive.js", "viewer-checklist.js", "viewer-ui.js", "viewer-service.js", "ipc-adapter.js"], "ipc-adapter.js");
+    "archive-worker.js", "bulk-service.js", "embedded-host.js", "viewer-service.js", "eligibility.js", "native-archive-append.js", "ipc-adapter.js"], "ipc-adapter.js");
 }
 
 function applyMain(source) {
@@ -72,7 +82,7 @@ function applyMain(source) {
 function applyPreload(source) {
   if (source.includes(PRELOAD)) {
     if (count(source, PRELOAD) !== 1 || count(source, "'communityLocalHistory'") !== 1 ||
-        count(source, JSON.stringify(CHANNEL)) !== 13) throw Error("Local history: partial preload patch");
+        count(source, JSON.stringify(CHANNEL)) !== 19) throw Error("Local history: partial preload patch");
     return source;
   }
   const pattern = new RegExp("(?<electron>" + ID + ")\\.contextBridge\\.exposeInMainWorld\\(\"codexWindowType\"," + ID +
@@ -87,8 +97,17 @@ function applyPreload(source) {
     "commit:(ticket,json)=>typeof ticket==='string'&&typeof json==='string'&&json.length<=67108864?" +
     e + ".ipcRenderer.invoke(" + channel + ",'commit',{ticket,json}):Promise.resolve({ok:false,code:'PAYLOAD_LIMIT'})," +
     "cancel:ticket=>" + e + ".ipcRenderer.invoke(" + channel + ",'cancel',ticket)," +
+    "autoTargets:value=>"+e+".ipcRenderer.invoke("+channel+",'autoTargets',value),"+
+    "autoBaseline:value=>"+e+".ipcRenderer.invoke("+channel+",'autoBaseline',value),"+
+    "autoAppend:(value,json)=>typeof json==='string'&&json.length<=67108864?"+e+".ipcRenderer.invoke("+channel+",'autoAppend',{...value,json}):Promise.resolve({ok:false,code:'PAYLOAD_LIMIT'}),"+
     ["syncStatus", "syncStart", "syncMissing", "syncRestore", "syncPause", "syncResume", "syncResumeAll", "syncDefer", "syncCancel", "openViewer"].map(name =>
-      name + ":()=>" + e + ".ipcRenderer.invoke(" + channel + "," + JSON.stringify(name) + ")").join(",") + "})";
+      name + ":()=>" + e + ".ipcRenderer.invoke(" + channel + "," + JSON.stringify(name) + ")").join(",") +
+    ",viewerInvoke:(token,action,params)=>"+e+".ipcRenderer.invoke("+channel+",'viewerInvoke',{token,action,params}),"+
+    "viewerStatus:token=>"+e+".ipcRenderer.invoke("+channel+",'viewerStatus',{token}),"+
+    "closeViewer:token=>"+e+".ipcRenderer.invoke("+channel+",'closeViewer',{token}),"+
+    "onViewerRevoked:fn=>{const listener=(_event,token)=>{if(typeof token==='string'&&token.length===36)fn(token)};"+
+    e+".ipcRenderer.on('community:local-history-v1:revoked',listener);return ()=>"+e+".ipcRenderer.removeListener('community:local-history-v1:revoked',listener)}"+
+    "})";
   const index = match.index + match[0].length;
   return source.slice(0, index) + added + source.slice(index);
 }
@@ -158,9 +177,16 @@ function applyMenu(source, modules) {
   const { scope, props, locked, health, intl, items, require: req } = c;
   const notice = "(ok,code,stage)=>{const label=stage||'RESULT';console.info('[local-history-v11]',ok?'OK':'ERROR',label,code);window.alert('[v11 '+label+'] '+(ok?'Локальная история: ':'Не удалось сохранить чат: ')+({" +
     "SAVED:'чат сохранен',UNCHANGED:'чат уже актуален',DERIVED_PENDING:'JSON сохранен, индекс требует восстановления'," +
-    "ACCOUNT_CHANGED:'сменился аккаунт',STREAMING_OR_UNKNOWN:'чат еще генерируется или статус неизвестен'," +
+    "ACCOUNT_CHANGED:'сменился аккаунт',STREAMING_OR_UNKNOWN:'в дереве истории остались признаки генерации'," +
+    "STREAMING_ACTIVE:'сервер подтверждает активную генерацию',STREAM_STATUS_UNKNOWN:'сервер не подтвердил завершение генерации'," +
     "INELIGIBLE_CHAT:'этот чат не поддерживается',ARCHIVE_BUSY:'другая операция уже выполняется'," +
-    "PAYLOAD_LIMIT:'чат превышает ограничение размера'}[code]??code))}";
+    "HISTORY_INVALID_RESPONSE:'неожиданный формат ответа истории',HISTORY_ID_MISSING:'ответ не содержит ID беседы'," +
+    "HISTORY_ID_MISMATCH:'ID полученной беседы не совпадает с выбранным',HISTORY_MAPPING_MISSING:'ответ не содержит дерево сообщений'," +
+    "PARTIAL_HISTORY:'получена неполная история',INELIGIBLE_TEMPORARY:'временная беседа или история отключена'," +
+    "INELIGIBLE_READ_ONLY:'сервер пометил беседу как доступную только для чтения',INELIGIBLE_ORIGIN:'неподдерживаемый тип беседы'," +
+    "INELIGIBLE_CONTEXT:'ограниченный контекст беседы',INELIGIBLE_OWNER:'беседа принадлежит другому пользователю'," +
+    "PROJECT_MISMATCH:'проект полученной беседы не совпадает с выбранным'," +
+    "PAYLOAD_LIMIT:'чат превышает ограничение размера'}[code]??code)+(!ok?' ('+code+')':''))}";
   const code = "/*" + MENU + "*/if(!" + locked + "&&!" + health + "&&" + props + ".surface==='sidebar'&&" +
     props + ".conversation?.id===" + props + ".conversationId&&typeof " + props + ".conversationId==='string'&&" +
     "typeof window.communityLocalHistory?.begin==='function')" + items + ".push({id:\"community-save-local-chat\"," +
@@ -176,12 +202,37 @@ function applyMenu(source, modules) {
     dependencies + source.slice(c.factoryEnd);
 }
 
+// CSS применяется только к архивным сообщениям, не к React-каталогу.
+function panelConfig(){
+  const css=viewerCSS.replace(":root",":host").replace(/\bCanvasText\b/g,"currentColor").replace(/\bCanvas\b/g,"var(--community-content-bg,var(--color-surface))")+
+    ":host{display:block;color-scheme:inherit;font:inherit;line-height:inherit;--line:var(--color-border,rgba(127,127,127,.2));--muted:var(--color-text-secondary,GrayText);--surface:var(--community-code-bg,var(--color-surface-elevated))}"+
+    "article,article.user,article.assistant{margin:0;padding:0;max-width:none;background:transparent;border-radius:0;color:inherit}article p:first-child{margin-top:0}article p:last-child{margin-bottom:0}article header{display:flex}pre{white-space:pre;max-width:100%;border:0;border-radius:16px;padding:16px;background:var(--surface)}article h2,article h3,article h4{font-weight:600}article p{margin:0.65em 0;line-height:inherit}article.user p{margin:0}";
+  return "{messageCss:"+JSON.stringify(css)+
+    ",bridge:()=>{const b=window.communityLocalHistory;return b&&{open:b.openViewer,invoke:b.viewerInvoke,status:b.viewerStatus,close:b.closeViewer,onRevoked:b.onViewerRevoked}}"+
+    ",renderMessages:("+createMessageRenderer.toString()+")(("+localInteractive.toString()+")(("+localExpressions.toString()+")(),("+safeSvgAttribute.toString()+")),("+checklistRuntime.toString()+")())}";
+}
+function nativePanel(c,panel){
+  const factory=panel+"Factory";
+  return ";var "+factory+";function "+panel+"(props){const C="+factory+"??("+factory+"=("+createNativeViewer.toString()+")("+c.react+",{Button:"+c.button+"},"+panelConfig()+"));return "+c.react+".createElement(C,props)}";
+}
+function applyNavigation(source){
+  const marker="communityHistoryNavV1",panel=marker+"Page";
+  return nativeNavigation.applyNavigation(source,marker,c=>{
+    const obs=nativeObservationContract(source,c);if(!obs)throw Error("Local history: неоднозначный контракт кеша чатов");
+    const selectors="{account:"+obs.account+",user:"+obs.user+",serverId:"+obs.serverId+",projectId:"+obs.projectId+
+      ",status:"+obs.status+",loaded:"+obs.loaded+",current:"+obs.module+".Od,mapping:"+obs.module+".Jv,query:"+obs.query+
+      ",recent:"+obs.module+".mD,regular:"+obs.module+".RN,temporary:"+obs.module+".yq,draftInfo:"+obs.module+".fY,origin:"+obs.module+".uh,hidden:"+obs.module+".zz,noRemember:"+obs.module+".Ik,title:"+obs.module+".bu}";
+    return nativePanel(c,panel)+
+    ";function "+marker+"(){const scope="+obs.scope+",location=(0,"+obs.location+")(),routeRef="+c.react+".useRef(location.pathname),observerRef="+c.react+".useRef(null);"+c.react+".useEffect(()=>{if(!window.communityLocalHistory)return;const observer=("+startNativeArchiveObserver.toString()+")({scope,selectors:"+selectors+",bridge:window.communityLocalHistory,pathname:()=>routeRef.current});observerRef.current=observer;return()=>{observerRef.current=null;observer.close()}},[scope]);"+c.react+".useEffect(()=>{routeRef.current=location.pathname;observerRef.current?.routeChanged()},[location.pathname]);return ("+nativeNavigation.renderNativeEntry.toString()+")("+c.react+","+c.dom+",{id:"+JSON.stringify("history")+",title:"+JSON.stringify("Локальная история")+",subtitle:"+JSON.stringify("Только чтение - локальные данные")+",icon:"+JSON.stringify("▤")+",available:()=>!!window.communityLocalHistory,Button:"+c.button+",selectTarget:("+nativeNavigation.selectNativeTarget.toString()+"),appearance:("+nativeNavigation.readNativeAppearance.toString()+"),Page:"+panel+"})}";});
+}
 function applySettings(source) {
   if (/communityLocalHistorySettingsV(?:[1-9]|10)\b/.test(source)) throw Error("Local history: stale settings patch");
   const c = settingsContract(source);
   if (!c) throw Error("Local history: General settings contract missing or ambiguous");
-  const component = ";function " + SETTINGS + "(){return (" + renderHistorySettings.toString() +
-    ")({React:" + c.react + ",Section:" + c.section + ",Stack:" + c.stack + ",Button:" + c.button + "})}";
+  const panel=SETTINGS+"Panel";
+  const component=nativePanel(c,panel)+
+    ";function "+SETTINGS+"(){return ("+renderHistorySettings.toString()+
+    ")({React:"+c.react+",Section:"+c.section+",Stack:"+c.stack+",Button:"+c.button+",Panel:"+panel+"})}";
   const render = "(0," + c.jsx + ".jsx)(" + SETTINGS + ",{})";
   if (source.includes(SETTINGS)) {
     if (count(source, component) !== 1 || count(source, render) !== 1 ||
@@ -233,6 +284,7 @@ function planPatches(appDir, webviewDir = appDir) {
     { file: preloadFile, source: preload, output: applyPreload(preload) },
     ...menus.map(menu => ({ ...menu, output: applyMenu(menu.source, modules) })),
     { ...settingsFile, output: applySettings(settingsFile.source) },
+    nativeNavigation.navigationPlan(webviewDir,applyNavigation),
   ];
   const changed = writes.filter(item => item.source !== item.output);
   if (changed.length && changed.length !== writes.length) throw Error("Local history: partial integration");
@@ -250,7 +302,7 @@ function patchExtracted(extractedDir) {
 }
 
 module.exports = {
-  applyMain, applyPreload, applyMenu, applySettings, workerSource, planPatches, discoverIdentity, discoverRequest,
+  applyMain, applyPreload, applyMenu, applySettings, applyNavigation, workerSource, planPatches, discoverIdentity, discoverRequest,
   descriptors: [{ id: "local-history-manual-save", phase: "extracted-app:pre-webview", order: 21000,
     ciPolicy: "opt-in", apply: patchExtracted }],
 };

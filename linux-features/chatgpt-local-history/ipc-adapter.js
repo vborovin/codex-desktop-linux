@@ -24,26 +24,15 @@ function safeSelection(value) {
   return { accountId, userId, conversationId, projectId };
 }
 
-// Разрешен только явно выбранный чат. Ограничения проверяются и в main.
-function assertEligible(payload, selection) {
-  if (!model.record(payload) || payload.conversation_id !== selection.conversationId ||
-      payload.is_temporary_chat === true || payload.is_temporary === true ||
-      payload.is_ephemeral === true || payload.history_off === true ||
-      payload.is_do_not_remember === true || payload.is_read_only === true ||
-      ["tpp", "flora"].includes(payload.conversation_origin) ||
-      (payload.context_scopes != null && (!Array.isArray(payload.context_scopes) ||
-        payload.context_scopes.some(scope => scope !== "GLOBAL"))) ||
-      (payload.owner?.user_id != null && payload.owner.user_id !== selection.userId)) model.fail("INELIGIBLE_CHAT");
-  const projectId = typeof payload.gizmo_id === "string" && payload.gizmo_id.startsWith("g-p-") ? payload.gizmo_id : null;
-  if (projectId !== selection.projectId) model.fail("PROJECT_MISMATCH");
-  if ([3, 5, 6, 7].includes(payload.async_status) ||
-      Object.values(payload.mapping ?? {}).some(node => node?.message?.status === "in_progress")) model.fail("STREAMING_OR_UNKNOWN");
-}
+const {assertEligible}=require("./eligibility.js");
+const {saveNative,autoTargets,autoBaseline,MAX_DELTA_BYTES,MAX_INITIAL_BYTES}=require("./native-archive-append.js");
+const {createArchiveWorkerStore}=require("./archive-worker.js");
 
 function createHistoryService({ electron, trusted, contextFor, store = new ArchiveStore(), clock = Date.now, workerSource, makeStore, makeAdapter, sleep, makeViewerStore }) {
   const tickets = new Map();
-  let active = false;
-  const bulk = createBulkService({ electron, verifySender, contextFor, manualBusy: () => active || tickets.size > 0,
+  let active = false, autoWrites=0;
+  const autoSessions=new WeakMap();
+  const bulk = createBulkService({ electron, verifySender, contextFor, manualBusy: () => active || tickets.size > 0 || autoWrites>0,
     assertEligible, workerSource, makeStore, makeAdapter, clock, sleep });
   const viewer = createViewerService({ electron, verifySender, workerSource, makeStore: makeViewerStore });
   function verifySender(event) {
@@ -79,7 +68,7 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
   async function begin(event, selection) {
     const client = verifySender(event);
     const chosen = safeSelection(selection);
-    if (active || tickets.size || bulk.busy()) model.fail("ARCHIVE_BUSY");
+    if (active || tickets.size || bulk.busy() || autoWrites) model.fail("ARCHIVE_BUSY");
     active = true;
     try {
       const lifetime = client.captureRequestLifetime();
@@ -111,6 +100,9 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
     } finally { active = false; }
   }
 
+  function notifyArchive(event,id,result){
+    if(result.derivedReady)try{event.sender.send?.("community:history:archive-changed",id);}catch{/* Локальная запись уже завершена. */}
+  }
   function commit(event, request) {
     const ticket = tickets.get(event.sender);
     if (!ticket || request?.ticket !== ticket.token) model.fail("EXPIRED_SELECTION");
@@ -122,16 +114,87 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
       if (!model.record(detail) || detail.conversationId !== ticket.selection.conversationId ||
           detail.projectId !== ticket.selection.projectId) model.fail("INVALID_SELECTION");
       assertEligible(detail.payload, ticket.selection);
+      if (detail.payload.is_read_only === true && !["COMPLETE", "FAILURE"].includes(detail.streamStatus)) model.fail("STREAMING_OR_UNKNOWN");
       const result = store.saveConversation(ticket.selection, detail, () => current(event, ticket));
+      current(event,ticket);notifyArchive(event,ticket.selection.conversationId,result);
       return { ok: true, changed: result.changed, derivedReady: result.derivedReady };
     } finally { discard(ticket); }
+  }
+
+  // Запись архива и чтение большого JSON выполняются вне Electron Main.
+  // Один узкий worker на аутентифицированный renderer, независимый от viewer.
+  async function autoRun(event,client,identity,operation,selection,request,guard){
+    if(!workerSource){
+      if(operation==="autoTargets")return autoTargets(store,identity);
+      if(operation==="autoBaseline")return autoBaseline(store,identity,selection);
+      return saveNative({store,identity,selection,request,guard});
+    }
+    let s=autoSessions.get(event.sender);
+    if(s&&(!sameIdentity(s.identity,identity)||s.client!==client||s.frame!==event.senderFrame)){s.stop();s=null;}
+    if(!s){
+      const lifetime=client.captureRequestLifetime();
+      const check=()=>{lifetime();if(verifySender(event)!==client||!sameIdentity(identity,client.getCachedAuthenticatedPrincipal()))model.fail("ACCOUNT_CHANGED");};
+      s={identity,client,frame:event.senderFrame,removers:[],pending:null,closed:false};
+      const current=s;
+      s.worker=createArchiveWorkerStore({identity,source:workerSource,root:store.root,autoOnly:true,assertCurrent:check});
+      s.stop=()=>{
+        if(current.closed)return;current.closed=true;
+        if(autoSessions.get(event.sender)===current)autoSessions.delete(event.sender);
+        current.worker.revoke();
+        for(const remove of current.removers.splice(0))try{remove();}catch{}
+        void Promise.resolve(current.pending).catch(()=>{}).then(()=>current.worker.close()).catch(()=>{});
+      };
+      autoSessions.set(event.sender,s);
+      const listen=(target,name,fn)=>{target?.on(name,fn);current.removers.push(()=>target?.removeListener(name,fn));};
+      try{
+        listen(event.sender,"destroyed",s.stop);listen(event.sender,"render-process-gone",s.stop);
+        listen(event.sender,"did-start-navigation",(_e,_url,inPlace,mainFrame)=>{if(mainFrame&&!inPlace)s.stop();});
+        listen(electron.app,"before-quit",s.stop);
+        for(const register of [fn=>client.registerInternalAuthenticatedPrincipalChangeHandler(fn),
+          fn=>client.registerInternalConnectionStateHandler(state=>{if(state!=="connected")fn();})]){
+          const off=register(s.stop);if(typeof off!=="function")model.fail("AUTH_UNAVAILABLE");
+          if(s.closed){off();model.fail("ACCOUNT_CHANGED");}s.removers.push(off);
+        }
+        check();
+      }catch(e){s.stop();throw e;}
+    }
+    if(s.closed||s.pending)model.fail("ARCHIVE_BUSY");
+    guard();
+    const work=operation==="autoTargets"?s.worker.autoTargets(identity):operation==="autoBaseline"?
+      s.worker.autoBaseline(identity,selection):s.worker.autoAppend(identity,selection,request);
+    s.pending=work;
+    try{const result=await work;guard();return result;}
+    catch(e){if(["ACCOUNT_CHANGED","ARCHIVE_WORKER_FAILED"].includes(e?.code))s.stop();throw e;}
+    finally{if(s.pending===work)s.pending=null;}
   }
 
   async function handle(event, operation, value) {
     try {
       const client = verifySender(event);
       if (["syncStatus", "syncStart", "syncMissing", "syncRestore", "syncPause", "syncResume", "syncResumeAll", "syncDefer", "syncCancel"].includes(operation)) return await bulk.handle(event, client, operation);
-      if (operation === "openViewer") return await viewer.open(event, client);
+      if (["openViewer","viewerInvoke","viewerStatus","closeViewer"].includes(operation))
+        return await viewer.handle(event, {openViewer:"open",viewerInvoke:"invoke",viewerStatus:"status",closeViewer:"close"}[operation], value);
+      // Автосохранение штатного кеша текущего аккаунта. Первичная запись
+      // только с CAS=null; существующая история дополняется, не заменяется.
+      if (["autoTargets","autoBaseline","autoAppend"].includes(operation)) {
+        const principal=client.getCachedAuthenticatedPrincipal(),identity={accountId:model.id(principal?.accountId),userId:model.id(principal?.userId)},
+          lifetime=client.captureRequestLifetime();
+        const guard=()=>{lifetime();if(verifySender(event)!==client||!sameIdentity(identity,client.getCachedAuthenticatedPrincipal()))model.fail("ACCOUNT_CHANGED");};
+        if(!sameIdentity(identity,value))model.fail("ACCOUNT_CHANGED");guard();
+        if(operation==="autoTargets")return {ok:true,targets:await autoRun(event,client,identity,operation,null,null,guard)};
+        const selection=safeSelection(value);
+        if(operation==="autoBaseline")return {ok:true,...await autoRun(event,client,identity,operation,selection,null,guard)};
+        if(active||tickets.size||bulk.busy()||autoWrites)model.fail("ARCHIVE_BUSY");
+        if(typeof value.json!=="string"||Buffer.byteLength(value.json)>MAX_INITIAL_BYTES)model.fail("PAYLOAD_LIMIT");
+        let request;try{request=JSON.parse(value.json);}catch{model.fail("INVALID_JSON");}
+        if(request?.digest!==null&&Buffer.byteLength(value.json)>MAX_DELTA_BYTES)model.fail("PAYLOAD_LIMIT");
+        autoWrites++;
+        try{
+          const result=await autoRun(event,client,identity,operation,selection,request,guard);
+          guard();notifyArchive(event,selection.conversationId,result);
+          return {ok:true,changed:result.changed,derivedReady:result.derivedReady};
+        }finally{autoWrites--;}
+      }
       if (operation === "begin") return await begin(event, value);
       if (operation === "commit") return commit(event, value);
       if (operation === "cancel") {
@@ -148,10 +211,10 @@ function createHistoryService({ electron, trusted, contextFor, store = new Archi
         "RATE_LIMITED", "ARCHIVE_WORKER_FAILED", "INVALID_OPERATION", "SYNC_ERROR", "VIEWER_BUSY",
         "INVALID_CHECKPOINT", "CHECKPOINT_WRITE_FAILED", "INVALID_ARCHIVE_JSON", "INVALID_SELECTION", "INELIGIBLE_CHAT", "PROJECT_MISMATCH", "PAYLOAD_LIMIT", "PARTIAL_HISTORY",
         "STREAMING_OR_UNKNOWN", "TEMPORARY_OR_UNKNOWN", "UNSAFE_DIRECTORY", "UNSAFE_FILE", "ARCHIVE_INTEGRITY",
-        "ENOSPC", "EACCES", "EDQUOT", "INVALID_TREE", "INVALID_NODE", "INVALID_MESSAGE",
+        "STALE_SNAPSHOT", "CHAT_NOT_FOUND", "INDEX_UNAVAILABLE", "ENOSPC", "EACCES", "EDQUOT", "INVALID_TREE", "INVALID_NODE", "INVALID_MESSAGE",
         "BROKEN_PARENT", "BROKEN_CHILD", "DUPLICATE_CHILD", "TREE_CYCLE", "DISCONNECTED_TREE",
         "CONVERSATION_MISMATCH", "INVALID_ID", "INVALID_JSON", "INVALID_SNAPSHOT", "EPERM", "EROFS",
-      ].includes(code) ? code : error?.name === "AbortError" ? "ACCOUNT_CHANGED" : "SAVE_FAILED",
+      ].includes(code) ? code : error?.name === "AbortError" ? "ACCOUNT_CHANGED" : operation === "openViewer" ? "VIEWER_OPEN_FAILED" : "SAVE_FAILED",
         stage: operation === "begin" ? "MAIN_BEGIN" : operation === "commit" ? "MAIN_COMMIT" :
           typeof operation === "string" && operation.startsWith("sync") ? "MAIN_SYNC" : "MAIN_IPC" };
     }

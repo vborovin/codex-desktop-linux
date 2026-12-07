@@ -16,7 +16,13 @@ const profiles=Object.freeze({
 });
 const safeCode=e=>errorCode(new BridgeError(e?.code));
 function createAutomationIntegration({electron,trusted,contextFor,workerSource,makeWorker=(source,data)=>new Worker(source,{eval:true,workerData:data})}){
-  let active=null,opening=false;
+  let active=null,opening=false,quitting=false;
+  function beforeQuit(event){
+    const s=active;if(!s)return;
+    event.preventDefault();
+    if(quitting)return;quitting=true;
+    void revoke(s).then(()=>{quitting=false;electron.app.quit();},()=>{quitting=false;});
+  }
   function verify(event){
     if(!trusted(event)||!event.senderFrame||event.senderFrame!==event.sender?.mainFrame||event.sender.isDestroyed()||
       !event.sender.getURL().startsWith("app://-/"))fail("PERMISSION_DENIED");
@@ -42,6 +48,7 @@ function createAutomationIntegration({electron,trusted,contextFor,workerSource,m
     s.revoked=true;Atomics.store(s.flag,0,1);release(s);
     s.readyReject(new BridgeError(code));
     if(s.pending){s.pending.resolve({ok:false,code});s.pending=null;}
+    electron.app.removeListener("before-quit",beforeQuit);
     if(active===s)active=null;
     s.exitResolve();
   }
@@ -97,7 +104,7 @@ function createAutomationIntegration({electron,trusted,contextFor,workerSource,m
   }
   async function start(event,params){
     if(!exact(params,["profile"])||!Object.hasOwn(profiles,params.profile))fail("INVALID_PARAMS");
-    if(active||opening)fail("BUSY");
+    if(active||opening||quitting)fail("BUSY");
     opening=true;let s;
     try{
       const {client,window}=verify(event);
@@ -115,19 +122,23 @@ function createAutomationIntegration({electron,trusted,contextFor,workerSource,m
       const stop=()=>{void revoke(s);};
       listen(s,window,"closed",stop);listen(s,s.sender,"destroyed",stop);listen(s,s.sender,"render-process-gone",stop);
       listen(s,s.sender,"did-start-navigation",(_e,_url,inPlace,mainFrame)=>{if(mainFrame&&!inPlace)stop();});
-      listen(s,electron.app,"before-quit",stop);
+      electron.app.on("before-quit",beforeQuit);
       for(const register of [fn=>client.registerInternalAuthenticatedPrincipalChangeHandler(fn),
         fn=>client.registerInternalConnectionStateHandler(state=>{if(state!=="connected")fn();})]){
         const un=register(stop);if(typeof un!=="function")fail("UNAVAILABLE");
         if(s.revoked){un();fail("SESSION_CHANGED");}s.removers.push(un);
       }
       guard(s);if(!window.isFocused())fail("PERMISSION_DENIED");
-      const answer=await electron.dialog.showMessageBox(window,{type:"question",title:"ChatGPT Community - автоматизация",
+      // Локальный UI открывается на паузе, подтверждение нужно только для внешнего доступа.
+      if(serve){
+        const answer=await electron.dialog.showMessageBox(window,{type:"question",title:"ChatGPT Community - автоматизация",
         message:"Открыть локальную сессию автоматизации?",
         detail:"Сценарии и история хранятся локально без шифрования. "+(serve?"Внешний Unix-сокет: "+profiles[profile].join(", "):"Внешний доступ выключен.")+
           "\nРазрешен только фокус окна. Отправка сообщений и открытие чатов не подключены. Исполнение остается на паузе.",
         buttons:["Открыть","Отмена"],defaultId:1,cancelId:1,noLink:true});
-      guard(s);if(answer.response!==0)fail("CANCELLED");
+        guard(s);if(answer.response!==0)fail("CANCELLED");
+      }
+      guard(s);
       const root=path.join(fs.realpathSync(electron.app.getPath("userData")),"community-automation-v1");
       s.worker=makeWorker(workerSource,{root,principal:s.identity,grants,serve,runtimeDir:process.env.XDG_RUNTIME_DIR,revocation:buffer});
       s.worker.on("message",m=>{void fromWorker(s,m).catch(()=>revoke(s));});

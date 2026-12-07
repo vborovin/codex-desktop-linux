@@ -1,7 +1,7 @@
 "use strict";
 const fs=require("node:fs"),path=require("node:path");
 const {openAutomationService}=require("./automation-service.js");
-const {BridgeError,errorCode}=require("./protocol.js");
+const {BridgeError,errorCode,storageStartupCode}=require("./protocol.js");
 function privateRoot(root){
   if(typeof root!=="string"||!path.isAbsolute(root)||fs.realpathSync(path.dirname(root))!==path.dirname(root))throw new BridgeError("UNAVAILABLE");
   try{fs.mkdirSync(root,{mode:0o700});}catch(e){if(e.code!=="EEXIST")throw e;}
@@ -63,6 +63,6 @@ async function workerMain({parentPort,workerData}){
     initializing=false;
     if(closing||Atomics.load(flag,0)!==0){await close();return;}
     parentPort.postMessage({kind:"ready"});
-  }catch(e){initializing=false;try{if(!closing)parentPort.postMessage({kind:"failed",code:errorCode(e)});}finally{await close().catch(()=>{});}}
+  }catch(e){initializing=false;try{if(!closing)parentPort.postMessage({kind:"failed",code:storageStartupCode(e)});}finally{await close().catch(()=>{});}}
 }
 module.exports={workerMain};

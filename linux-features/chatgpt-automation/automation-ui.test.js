@@ -52,6 +52,22 @@ test("React entrypoint не получает полномочий без при�
   assert.equal(typeof bound.type,"function");assert.equal(bound.props.key,"session-a");
   assert.equal(Center({bridge,sessionKey:"session-b"}).props.key,"session-b");
 });
+test("центр использует переданный штатный Button, по умолчанию открывает сценарии",()=>{
+  const React={createElement:(type,props,...children)=>({type,props,children}),
+    useState:value=>[value,()=>{}],useRef:value=>({current:value}),useEffect:()=>{}};
+  function NativeButton(){}
+  const Center=createAutomationCenter(React,{Button:NativeButton});
+  const bound=Center({bridge:{invoke:()=>{}},sessionKey:"test"});
+  const tree=bound.type(bound.props);
+  const buttons=[];
+  function visit(n){if(!n||typeof n!=="object")return;if(n.type===NativeButton)buttons.push(n);for(const child of n.children??[])visit(child);}
+  visit(tree);
+  assert.ok(buttons.length>=8);
+  assert.equal(buttons[0].children[0],"Сценарии");
+  assert.equal(buttons[0].props["aria-pressed"],true);
+  assert.equal(buttons[0].props.color,"secondary");
+  assert.equal(buttons[0].props.style,undefined);
+});
 function fixture(opts={}){
   let current=true,armed=false,polling=false,runState="active",decision=null,label="Подтвердить",deadline=10000;
   let dialog,exec=0,approvals=0,submitted=0;const calls=[];

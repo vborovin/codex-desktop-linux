@@ -4,8 +4,9 @@ const CSS=':root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;--li
 
 // Host передает узкий invoke. Без host не создается фиктивная сессия.
 // Только текстовые DOM-операции: модельные строки не исполняются.
-function dashboardScript(invoke){
-  const $=id=>document.getElementById(id);
+function dashboardScript(invoke,root,initial=null){
+  const nodes=new Map(Array.from(root.querySelectorAll("[id]"),n=>[n.id,n]));
+  const $=id=>nodes.get(id);
   const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n;};
   const group=(cls,...nodes)=>{const n=el("div",undefined,cls);n.append(...nodes.filter(Boolean));return n;};
   const row=(...n)=>group("row",...n);
@@ -24,13 +25,13 @@ function dashboardScript(invoke){
   const dt=v=>v?new Date(v).toLocaleString("ru-RU"):"Нет наблюдения";
   function resetDetail(){state.detail=null;state.preview=null;state.instructions=null;state.policy=null;state.continuation=null;state.automation=null;}
   function resetPage(){state.filter.offset=0;state.filter.revision=null;resetDetail();}
-  async function rpc(action,p={}){const r=await invoke(action,p);if(state.closed)throw Error("SESSION_CHANGED");if(!r?.ok)throw Error(r?.code??"WORKSPACE_UNAVAILABLE");return r.result;}
-  function clear(){state.closed=true;state.org=null;state.page=null;resetDetail();
+  async function rpc(action,p={}){if(state.closed)throw Error("SESSION_CHANGED");const r=await invoke(action,p);if(state.closed)throw Error("SESSION_CHANGED");if(!r?.ok)throw Error(r?.code??"WORKSPACE_UNAVAILABLE");return r.result;}
+  function clear(){state.closed=true;state.stopImport=true;state.org=null;state.page=null;resetDetail();
     for(const id of ["toolbar","tree","counters","filters","rows","paging","detail","fields"])$(id).replaceChildren();
     if($("dialog").open)$("dialog").close();$("detail").hidden=true;}
   async function run(fn){
     if(state.busy||state.closed)return;state.busy=true;$("error").textContent="";$("notice").textContent="Выполняется операция...";
-    document.querySelectorAll("button,input,select,textarea").forEach(n=>n.disabled=true);
+    root.querySelectorAll("button,input,select,textarea").forEach(n=>n.disabled=true);
     try{await fn();$("notice").textContent="";}
     catch(e){const c=/^[A-Z_]{1,80}$/.test(e?.message??"")?e.message:"WORKSPACE_UNAVAILABLE";
       if(c==="SESSION_CHANGED"){clear();$("notice").textContent="Сессия закрыта.";}
@@ -85,10 +86,10 @@ function dashboardScript(invoke){
       [el("p","Содержимое будет перенесено в родительскую папку. Чаты не удаляются.")],
       ()=>({revision:state.org.revision,id:chosen.id,entityRevision:chosen.revision,moveContents:true}),p=>mutate("folderRemove",p)))));
     box.append(el("h2","Облачные проекты"),btn("Добавить связь",()=>projectEdit()));
-    for(const p of state.org.projects)box.append(row(btn(p.title,()=>filter({allFolders:true,folderId:null,allProjects:false,projectId:p.cloudProjectId})),btn("Настроить",()=>projectEdit(p))));
+    for(const p of state.org.projects)box.append(row(btn(p.title,()=>filter({allFolders:true,folderId:null,allProjects:false,projectId:p.cloudProjectId})),btn("Настроить",()=>projectEdit(p)),btn("Статусы и шаблоны",()=>run(()=>openPolicy("project",p.cloudProjectId)))));
     if(state.org.projectLimit)box.append(el("small","Список обнаруженных проектов ограничен 2000 ID. Можно добавить связь вручную."));
     const linked=new Set(state.org.projects.map(p=>p.cloudProjectId));
-    for(const id of (state.org.observedProjects??[]).filter(id=>!linked.has(id)))box.append(row(btn(id,()=>filter({allFolders:true,folderId:null,allProjects:false,projectId:id})),btn("Связать",()=>projectEdit({cloudProjectId:id,title:id,revision:null,folderId:null}))));
+    for(const id of (state.org.observedProjects??[]).filter(id=>!linked.has(id)))box.append(row(btn(id,()=>filter({allFolders:true,folderId:null,allProjects:false,projectId:id})),btn("Связать",()=>projectEdit({cloudProjectId:id,title:id,revision:null,folderId:null})),btn("Статусы и шаблоны",()=>run(()=>openPolicy("project",id)))));
   }
   function filters(){
     const f=state.filter,q=input(f.search,200),s=select([["","Все"],["unclassified","Не классифицирован"],...state.org.statuses.map(x=>[x.id,x.label])],f.status??""),
@@ -138,9 +139,10 @@ function dashboardScript(invoke){
       el("p",p?.semantic.summary??"Нет сводки","summary"));
     if(p?.semantic.next)box.append(el("p","Предложение модели: "+p.semantic.next,"summary"));
     if(Number.isInteger(p?.semantic.progress))box.append(el("small","Оценка модели: "+p.semantic.progress+"%"));
-    const threadEdit=()=>{const title=input(t?.title??c.title),parent=folderSelect(t?t.folderId:c.folderId),life=select([["open","Открыт"],["paused","На паузе"],["completed","Завершен"]],t?.lifecycle??"open");
-      dialog(t?"Настройки потока":"Создать поток",[field("Название",title),field("Папка",parent),...(t?[field("Состояние",life)]:[])],
-        ()=>t?{revision:d.revision,id:t.id,entityRevision:t.revision,title:title.value,folderId:parent.value||null,lifecycle:life.value}:
+    const threadEdit=()=>{const title=input(t?.title??c.title),parent=folderSelect(t?t.folderId:c.folderId),life=select([["open","Открыт"],["paused","На паузе"],["completed","Завершен"]],t?.lifecycle??"open"),generation=input(String(t?(t.generationStart??1)+t.generations.length-1:1));
+      generation.type="number";generation.min=String(t?.generations.length??1);generation.max="1000000";generation.step="1";
+      dialog(t?"Настройки потока":"Создать поток",[field("Название",title),field("Папка",parent),...(t?[field("Состояние",life),field("Номер активного поколения",generation)]:[])],
+        ()=>t?{revision:d.revision,id:t.id,entityRevision:t.revision,title:title.value,folderId:parent.value||null,lifecycle:life.value,generation:Number(generation.value)}:
           {revision:d.revision,title:title.value,folderId:parent.value||null,conversationRef:c.id,conversationRevision:c.revision},p=>mutate(t?"threadUpdate":"threadCreate",p));};
     const chatEdit=()=>{const v=select([["normal","Активный"],["inactive","Неактивный"],["hidden","Скрытый"]],c.visibility),pin=select([["1","Да"],["0","Нет"]],c.pinned?"1":"0"),parent=folderSelect(c.folderId);
       dialog("Локальная видимость",[field("Видимость",v),field("Закрепить",pin),...(!t?[field("Папка",parent)]:[])],
@@ -253,7 +255,7 @@ function dashboardScript(invoke){
   function renderPolicy(box){
     const p=state.policy,d=p.draft;
     const rerender=()=>{box.replaceChildren();renderPolicy(box);};
-    box.append(el("h2","Статусы и шаблоны"),el("small",p.scope==="global"?"Общие настройки":p.scope==="folder"?"Папка":"Рабочий поток"),
+    box.append(el("h2","Статусы и шаблоны"),el("small",p.scope==="global"?"Общие настройки":p.scope==="folder"?"Папка":p.scope==="project"?"Проект":"Рабочий поток"),
       btn("Закрыть",()=>{resetDetail();render();}),el("p","Локальные настройки наследуются. Изменения не затрагивают облачные инструкции.","muted"),
       el("h3","Собственные категории"));
     for(const [i,x] of d.statuses.entries()){
@@ -306,6 +308,15 @@ function dashboardScript(invoke){
     tree();filters();rows();detail();
   }
   if(typeof invoke!=="function"){$("error").textContent="Дэшборд не подключен к доверенной локальной сессии.";return;}
-  void run(refresh);
+  void run(async()=>{
+    await refresh();
+    const r=initial?.row;
+    if(!r)return;
+    if(initial.view==="continuation"&&r.kind==="thread")await openContinuation(r.id);
+    else if(initial.view==="automation"&&r.kind==="thread")await openAuto(r.id);
+    else if(initial.view==="policy"&&r.kind==="thread")await openPolicy("thread",r.id);
+    else await openDetail(r,false);
+  });
+  return clear;
 }
 module.exports={HTML,CSS,dashboardScript};

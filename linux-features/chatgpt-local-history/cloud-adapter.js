@@ -30,7 +30,7 @@ function query(route, values) {
 function restricted(item) {
   return item.is_temporary_chat === true || item.is_temporary === true ||
     item.is_ephemeral === true || item.history_off === true || item.is_do_not_remember === true ||
-    item.is_read_only === true || ["tpp", "flora"].includes(item.conversation_origin) ||
+    ["tpp", "flora"].includes(item.conversation_origin) ||
     (item.context_scopes != null && (!Array.isArray(item.context_scopes) ||
       item.context_scopes.some(scope => scope !== "GLOBAL")));
 }
@@ -172,7 +172,21 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
     return value;
   }
 
+  function conversationRoute(id,projectId){
+    if(projectId!==null&&!allowedProjects.has(projectId))m.fail("INELIGIBLE_PROJECT");
+    return {route:"/conversation/"+encodeURIComponent(routeId(id)),
+      headers:projectId===null?{}:{"chatgpt-project-id":m.id(projectId)}};
+  }
+  async function getStreamStatus(id,{projectId},signal){
+    const {route,headers}=conversationRoute(id,projectId);
+    let status;
+    try { status=await get(route+"/stream_status",signal,headers,"STREAM_STATUS"); }
+    catch(error){if([404,423].includes(error?.status))m.fail("STREAM_STATUS_UNAVAILABLE");throw error;}
+    if(!["COMPLETE","FAILURE","IS_STREAMING"].includes(status?.status))m.fail("STREAM_STATUS_UNKNOWN");
+    return status.status;
+  }
   return {
+    getStreamStatus,
     currentInterval: () => interval,
     restoreInterval: value => { if (![3000,6000,12000,24000,30000].includes(value)) m.fail("INVALID_CHECKPOINT"); interval=value; },
     async refreshProjects(signal) {
@@ -217,30 +231,21 @@ function createCloudAdapter({ client, fetchResponse, identity, lifetime, assertE
     },
     async getConversation(id, { projectId, forceFull }, signal) {
       if (forceFull !== true) m.fail("PARTIAL_HISTORY");
-      if (projectId !== null && !allowedProjects.has(projectId)) m.fail("INELIGIBLE_PROJECT");
-      const route = "/conversation/" + encodeURIComponent(routeId(id));
-      const headers = projectId === null ? {} : { "chatgpt-project-id": m.id(projectId) };
+      const {route,headers}=conversationRoute(id,projectId);
       const payload = await get(route, signal, headers, "DETAIL");
       if (!m.record(payload) || payload.conversation_id !== id || !m.record(payload.mapping) ||
           payload.pagination != null || payload.page_info != null) m.fail("PARTIAL_HISTORY");
       // Те же ограничения, но различимые причины отказа. Ничего не ослабляем.
       if (payload.is_temporary_chat === true || payload.is_temporary === true || payload.is_ephemeral === true ||
           payload.history_off === true || payload.is_do_not_remember === true) m.fail("INELIGIBLE_TEMPORARY");
-      if (payload.is_read_only === true) m.fail("INELIGIBLE_READ_ONLY");
       if (restricted(payload)) m.fail("INELIGIBLE_CONTEXT");
       if (payload.owner?.user_id != null && payload.owner.user_id !== identity.userId) m.fail("INELIGIBLE_OWNER");
       assertEligible(payload, { ...identity, conversationId: id, projectId });
-      let status;
-      try { status = await get(route + "/stream_status", signal, headers, "STREAM_STATUS"); }
-      catch (error) {
-        if ([404, 423].includes(error?.status)) m.fail("STREAM_STATUS_UNAVAILABLE");
-        throw error;
-      }
-      if (status?.status === "IS_STREAMING") m.fail("STREAMING_ACTIVE");
-      if (!["COMPLETE", "FAILURE"].includes(status?.status)) m.fail("STREAM_STATUS_UNKNOWN");
+      const status=await getStreamStatus(id,{projectId},signal);
+      if (status === "IS_STREAMING") m.fail("STREAMING_ACTIVE");
       check(signal);
       return { conversationId: id, projectId, completeness: "full", temporary: false, streaming: false,
-        revisionTrusted: false, revision: null, streamStatus: status.status, payload };
+        revisionTrusted: false, revision: null, streamStatus: status, payload };
     },
   };
 }

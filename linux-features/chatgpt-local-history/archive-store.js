@@ -373,7 +373,7 @@ class ArchiveStore {
     });
   }
 
-  saveConversation(identity, detail, assertCurrent = () => {}) {
+  saveConversation(identity, detail, assertCurrent = () => {}, {expectedCanonicalSha256} = {}) {
     assertCurrent();
     let snapshot;
     try { snapshot = m.makeSnapshot(identity, detail, this.now); }
@@ -381,6 +381,10 @@ class ArchiveStore {
     return this.withLock(identity, context => {
       const key = m.hash(snapshot.conversationId);
       const previous = this.readSnapshot(context, key);
+      // Живой опрос не должен затереть снимок, записанный другим проходом
+      // после начала сетевого чтения. Сверка выполняется под общим writer lock.
+      if (expectedCanonicalSha256 !== undefined &&
+          (previous ? m.hash(previous.bytes) : null) !== expectedCanonicalSha256) m.fail("STALE_SNAPSHOT");
       const changed = !previous || m.contentDigest(previous.snapshot) !== m.contentDigest(snapshot);
       const dir = path.join(context.account, "conversations", key);
       ensureDirectory(dir, true);
@@ -393,9 +397,11 @@ class ArchiveStore {
         const index = this.readIndex(context) ?? this.rebuild(context, assertCurrent);
         index.conversations[key] = meta;
         this.writeIndex(context, index, assertCurrent);
-        return { changed, derivedReady: true };
+        return { changed, derivedReady: true,
+          ...(expectedCanonicalSha256!==undefined?{canonicalSha256:m.hash(bytes)}:{}) };
       } catch {
-        return { changed, derivedReady: false };
+        return { changed, derivedReady: false,
+          ...(expectedCanonicalSha256!==undefined?{canonicalSha256:m.hash(bytes)}:{}) };
       }
     });
   }

@@ -43,9 +43,10 @@ function validate(s,ix){
   if(!Array.isArray(list)||list.length>LIMITS.capsules||Buffer.byteLength(JSON.stringify(list))>LIMITS.bytes)fail("CAPSULE_LIMIT");
   const ids=new Set(),drafts=new Set(),edges=new Set();
   for(const x of list){
-    if(!exact(x,["id","threadId","source","reason","fields","sourceUrl","createdAt","state","targetRef","linkedAt"])||
+    if(!exact(x,["id","threadId","source","reason","fields","sourceUrl","createdAt","state","targetRef","linkedAt",...(Object.hasOwn(x,"nativeTransfer")?["nativeTransfer"]:[])])||
       !key(x.id)||ids.has(x.id)||!["manual","needs_context","historical"].includes(x.reason)||!time(x.createdAt)||
       !["draft","linked"].includes(x.state))fail("INVALID_CAPSULE");
+    if(Object.hasOwn(x,"nativeTransfer")&&x.nativeTransfer!==true)fail("INVALID_CAPSULE");
     ids.add(x.id);validateSource(x.source);fields(x.fields);
     const t=ix.threads.get(x.threadId),c=ix.chats.get(x.source.conversationRef);
     if(!t||!c||c.conversationId!==x.source.conversationId||!t.generations.includes(c.id))fail("INVALID_CAPSULE");
@@ -63,7 +64,7 @@ function validate(s,ix){
 }
 function checkSource(t,c){
   if(t.lifecycle!=="open"||c.visibility!=="normal"||c.availability==="unavailable"||
-    c.projection?.transport==="generating")fail("CONTINUATION_UNAVAILABLE");
+    !c.closure&&c.projection?.transport==="generating")fail("CONTINUATION_UNAVAILABLE");
 }
 function seed(t,c){
   const p=c.projection?.semantic;
@@ -84,10 +85,10 @@ function view(s,ix,id){
   const c=ix.chats.get(t.activeConversationRef),draft=(s.capsules??[]).find(x=>x.threadId===id&&x.state==="draft")??null;
   const receipts=new Map((s.capsules??[]).filter(x=>x.threadId===id&&x.state==="linked").map(x=>[x.targetRef,x]));
   return copy({revision:s.revision,threadId:id,threadRevision:t.revision,source:source(t,c),
-    available:t.lifecycle==="open"&&c.visibility==="normal"&&c.availability!=="unavailable"&&c.projection?.transport!=="generating"&&t.generations.length<LIMITS.generations,
+    available:t.lifecycle==="open"&&c.visibility==="normal"&&c.availability!=="unavailable"&&(c.closure||c.projection?.transport!=="generating")&&t.generations.length<LIMITS.generations,
     seed:seed(t,c),currentStatus:c.override?.status??c.projection?.semantic.status??"unclassified",suggestedUrl:c.cloudProjectId===null&&key(c.conversationId)?"https://chatgpt.com/c/"+c.conversationId:null,
     draft,draftStale:!!draft&&!sameSource(draft.source,t,c),prompt:draft&&sameSource(draft.source,t,c)?prompt(draft):null,
-    generations:t.generations.map((ref,i)=>{const a=ix.chats.get(ref),receipt=receipts.get(ref);return {number:i+1,ref,conversationId:a.conversationId,
+    generations:t.generations.map((ref,i)=>{const a=ix.chats.get(ref),receipt=receipts.get(ref);return {number:(t.generationStart??1)+i,ref,conversationId:a.conversationId,
       projectId:a.cloudProjectId,title:a.title,visibility:a.visibility,active:ref===t.activeConversationRef,
       capsuleId:receipt?.id??null,reason:receipt?.reason??null,linkedAt:receipt?.linkedAt??null};})});
 }

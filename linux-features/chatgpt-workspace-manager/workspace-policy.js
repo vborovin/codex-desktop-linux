@@ -24,20 +24,51 @@ function validatePolicy(p){
   }
   return p;
 }
+// Проектная политика привязана к облачному ID, а не к имени или папке.
+const projectId=v=>typeof v==="string"&&/^g-p-[a-zA-Z0-9_-]{1,128}$/.test(v);
+function folderChain(ix,id){
+  const chain=[];let f=id;
+  while(f!==null){const x=ix.folders.get(f);if(!x||chain.length>=16)fail("INVALID_POLICY_SCOPE");chain.unshift(["folder",f]);f=x.parentId;}
+  chain.unshift(["global",null]);return chain;
+}
+function projectChain(ix,id){
+  return [...folderChain(ix,ix.projects.get(id)?.folderId??null),["project",id]];
+}
+function chatChain(ix,c,t=null){
+  const folder=t?t.folderId:c.folderId, f=ix.folders.get(folder);
+  let chain;
+  if(projectId(c.cloudProjectId)){
+    chain=projectChain(ix,c.cloudProjectId);
+    if(f?.projectId===c.cloudProjectId)chain.push(...folderChain(ix,folder).slice(1));
+    else if(f&&!f.projectId){
+      // Старые папки сохраняют прежний приоритет перед проектом.
+      const legacy=folderChain(ix,folder).slice(1),project=chain.pop();
+      for(const entry of legacy)if(!chain.some(x=>x[0]===entry[0]&&x[1]===entry[1]))chain.push(entry);
+      chain.push(project);
+    }
+  }else chain=folderChain(ix,f?.projectId?null:folder);
+  if(t)chain.push(["thread",t.id]);
+  return chain;
+}
 function scopeChain(ix,scope,id){
   if(scope==="global"){if(id!==null)fail("INVALID_POLICY_SCOPE");return [["global",null]];}
-  if(!["folder","thread"].includes(scope))fail("INVALID_POLICY_SCOPE");
-  const t=scope==="thread"?ix.threads.get(id):null;
-  if(scope==="thread"&&!t||scope==="folder"&&!ix.folders.has(id))fail("INVALID_POLICY_SCOPE");
-  const chain=[];let f=t?t.folderId:id;
-  while(f!==null){const x=ix.folders.get(f);if(!x||chain.length>=16)fail("INVALID_POLICY_SCOPE");chain.unshift(["folder",f]);f=x.parentId;}
-  chain.unshift(["global",null]);if(t)chain.push(["thread",id]);return chain;
+  // Допускаем настройку проекта из локального каталога архивов до импорта бесед.
+  if(scope==="project"){
+    if(!projectId(id))fail("INVALID_POLICY_SCOPE");
+    return projectChain(ix,id);
+  }
+  if(scope==="folder"){const f=ix.folders.get(id);if(!f)fail("INVALID_POLICY_SCOPE");return f.projectId?[...projectChain(ix,f.projectId),...folderChain(ix,id).slice(1)]:folderChain(ix,id);}
+  if(scope==="thread"){
+    const t=ix.threads.get(id);if(!t)fail("INVALID_POLICY_SCOPE");
+    return chatChain(ix,ix.chats.get(t.activeConversationRef),t);
+  }
+  fail("INVALID_POLICY_SCOPE");
 }
 function makeResolver(s,ix){
   const map=new Map((s.policies??[]).map(x=>[scopeKey(x.scope,x.id),x.policy])),cache=new Map();
-  function resolve(scope,id){
-    const k=scopeKey(scope,id);if(cache.has(k))return cache.get(k);
-    const chain=scopeChain(ix,scope,id),defs=new Map(),templates=new Map(),sources=new Map();
+  function resolveChain(chain){
+    const k=JSON.stringify(chain);if(cache.has(k))return cache.get(k);
+    const defs=new Map(),templates=new Map(),sources=new Map();
     let automationDisabled=false,maxContinuations=5;
     for(const [kind,key] of chain){
       const p=map.get(scopeKey(kind,key));if(!p)continue;
@@ -56,11 +87,8 @@ function makeResolver(s,ix){
     const result={statuses,automationDisabled,maxContinuations,digest:hash(JSON.stringify([statuses,automationDisabled,maxContinuations]))};
     cache.set(k,result);return result;
   }
-  function forChat(c,thread=null){
-    if(thread)return resolve("thread",thread.id);
-    const folder=c.folderId??ix.projects.get(c.cloudProjectId)?.folderId??null;
-    return folder===null?resolve("global",null):resolve("folder",folder);
-  }
+  function resolve(scope,id){return resolveChain(scopeChain(ix,scope,id));}
+  function forChat(c,thread=null){return resolveChain(chatChain(ix,c,thread));}
   function forArchive(row){
     const c=ix.chats.get(hash(JSON.stringify([s.owner,row.conversationId])));
     const thread=c?ix.threads.get(ix.members.get(c.id)):null;
@@ -81,7 +109,10 @@ function validatePolicies(s,ix){
   if(!list.length)return;
   const resolver=makeResolver(s,ix);resolver.resolve("global",null);
   for(const id of ix.folders.keys())resolver.resolve("folder",id);
+  for(const x of list)if(x.scope==="project")resolver.resolve("project",x.id);
   for(const id of ix.threads.keys())resolver.resolve("thread",id);
+  // Свободные беседы могут иметь собственную папку, отличную от папки проекта.
+  for(const c of ix.chats.values())if(!ix.members.has(c.id))resolver.forChat(c);
 }
 function catalogFor(effective){
   return createStatusCatalog(effective.statuses.filter(x=>x.id.startsWith("custom.")).map(({id,label,description})=>({id,label,description})));

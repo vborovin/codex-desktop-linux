@@ -13,9 +13,9 @@ const semantic=r=>r.kind==="classified"?{kind:r.kind,reason:null,status:r.status
   summary:r.record.summary,next:r.record.next,progress:r.record.progress}:empty(r.reason,r.kind);
 
 function ownerKey(identity){return m.hash(JSON.stringify(["workspace-v1",m.id(identity.accountId),m.id(identity.userId)]));}
-function permitted(payload,projectId,identity){
+function permitted(payload,projectId,identity,{archiveOnly=false}={}){
   if(payload.is_temporary_chat===true||payload.is_temporary===true||payload.is_ephemeral===true||
-    payload.history_off===true||payload.is_do_not_remember===true||payload.is_read_only===true||
+    payload.history_off===true||payload.is_do_not_remember===true||(!archiveOnly&&payload.is_read_only===true)||
     ["tpp","flora"].includes(payload.conversation_origin)||
     (payload.context_scopes!=null&&(!Array.isArray(payload.context_scopes)||payload.context_scopes.some(scope=>scope!=="GLOBAL")))||
     (payload.owner?.user_id!=null&&payload.owner.user_id!==identity.userId)||
@@ -23,7 +23,8 @@ function permitted(payload,projectId,identity){
     m.fail("INELIGIBLE_CONTEXT");
 }
 // Не читаем скрытые сообщения и инструментальные ответы. После последнего user
-// допускается ровно одна видимая реплика assistant. Не склеиваем разные реплики.
+// допускается одна видимая реплика assistant либо явно финальная последняя
+// реплика после промежуточных ответов. Не склеиваем разные реплики.
 function selectAnswer(branch){
   let user=null,answers=[],duplicate=false;
   const ids=new Set();
@@ -38,8 +39,12 @@ function selectAnswer(branch){
   if(duplicate)return {reason:"AMBIGUOUS_MESSAGE_ID"};
   if(!user)return {reason:"NO_USER_TURN"};
   if(!answers.length)return {reason:"NO_CURRENT_ANSWER"};
-  if(answers.length!==1)return {reason:"AMBIGUOUS_ASSISTANT_TURN"};
-  return {message:answers[0],userMessageId:user.id};
+  if(answers.length!==1){
+    const last=answers.at(-1);
+    if(last.status!=="finished_successfully"||last.end_turn!==true||
+      answers.slice(0,-1).some(a=>a.end_turn===true))return {reason:"AMBIGUOUS_ASSISTANT_TURN"};
+  }
+  return {message:answers.at(-1),userMessageId:user.id};
 }
 function withinLimit(text){return text.length<=MAX_TEXT_BYTES&&Buffer.byteLength(text)<=MAX_TEXT_BYTES;}
 function textProjection(message){
@@ -57,8 +62,21 @@ function textProjection(message){
       return {reason:"UNSUPPORTED_FALLBACK"};
     const fallback=f.fallbackMarkdown;
     if(!withinLimit(fallback))return {reason:"TEXT_LIMIT"};
-    if(plain!==null&&plain.trim()&&plain.replace(/\r\n/g,"\n")!==fallback.replace(/\r\n/g,"\n"))
+    if(plain!==null&&plain.trim()&&plain.replace(/\r\n/g,"\n")!==fallback.replace(/\r\n/g,"\n")){
+      // DIL и Markdown могут отличаться оформлением или опускать блок кода.
+      // Сопоставляем именно WSP, а не весь текст. Каталог применяется позже,
+      // чтобы даже неизвестный пользовательский статус участвовал в сравнении.
+      const parse=text=>parseWorkStatus({text,role:"assistant",visible:true,complete:true,truncated:false},
+        {catalog:{has:()=>true}});
+      const a=parse(plain),b=parse(fallback);
+      if(a.kind==="classified"&&b.kind==="missing")return {text:plain,format:"text_parts"};
+      if(b.kind==="classified"&&a.kind==="missing")return {text:fallback,format:"fallback_markdown"};
+      if(a.kind==="classified"&&b.kind==="classified"&&JSON.stringify(a.record)===JSON.stringify(b.record))
+        return {text:fallback,format:"fallback_markdown"};
+      if(a.kind==="missing"&&b.kind==="missing")return {text:fallback,format:"fallback_markdown"};
+      // Два разных блока или поврежденный конкурирующий блок не выбираем.
       return {reason:"CONFLICTING_TEXT_PROJECTIONS"};
+    }
     return {text:fallback,format:"fallback_markdown"};
   }
   if(plain===null)return {reason:"UNSUPPORTED_CONTENT"};
@@ -86,14 +104,17 @@ function classify(base,branch,catalog,{allowClassification=true,reason="UNCONFIR
 function projectArchive({identity,key,entry,catalog=defaultCatalog}){
   if(!hash64(key)||!hash64(entry?.canonicalSha256))m.fail("INVALID_ARCHIVE_ENTRY");
   const s=m.validateSnapshot(entry.snapshot,m.identityKey(identity),key);
-  permitted(s.payload,s.projectId,identity);
+  permitted(s.payload,s.projectId,identity,{archiveOnly:true});
   const branch=m.validateTree(s.payload,s.conversationId);
   const base=baseProjection({identity,conversationId:s.conversationId,projectId:s.projectId,payload:s.payload,
     observedAt:s.capturedAt,freshness:"archive_only",transport:"unknown",
     archive:{key,canonicalSha256:entry.canonicalSha256,streamStatus:s.streamStatus??null}});
   // COMPLETE был получен отдельно от дерева и не связан с конкретным turn.
   // FAILURE блокирует классификацию, но не доказывает ошибку выбранного turn.
-  return classify(base,branch,catalog,{allowClassification:s.streamStatus!=="FAILURE",reason:"ARCHIVE_STREAM_FAILURE"});
+  const selected=selectAnswer(branch).message;
+  const nativeFinal=!["native-cache-append","native-cache-initial"].includes(s.captureSource)||selected?.status==="finished_successfully"&&(selected.end_turn==null||selected.end_turn===true);
+  return classify(base,branch,catalog,{allowClassification:s.streamStatus!=="FAILURE"&&nativeFinal,
+    reason:nativeFinal?"ARCHIVE_STREAM_FAILURE":"TURN_NOT_COMPLETED"});
 }
 // Контракт будущего доверенного адаптера, не IPC и не источник live_verified.
 // Передача флагов из renderer запрещена. Пока нет подтвержденного upstream lifecycle,

@@ -61,7 +61,7 @@ function change(s,ix,c,policyFor){
  case "auto_arm_simulation":{
    stamp(c.at);const {t,chat,p,cfg,track}=info(c.threadId);
    if(a.paused||!cfg.enabled||p.automationDisabled||p.maxContinuations===0||t.lifecycle!=="open"||chat.visibility!=="normal"||
-    chat.availability!=="available"||!track||track.ref!==chat.id||track.digest!==hash(JSON.stringify(chat.projection))||
+    chat.availability!=="available"||chat.closure||chat.nativeObservation||!track||track.ref!==chat.id||track.digest!==hash(JSON.stringify(chat.projection))||
     chat.projection?.freshness!=="observed"||chat.projection.transport!=="completed"||chat.override!==null||
     chat.projection.semantic.kind!=="classified"||chat.projection.semantic.status!=="continue"||!p.statuses.find(x=>x.id==="continue")?.template||!key(c.session)||!key(c.id)||!num(c.after)||
     c.confirmed!==true||a.intents.some(i=>i.threadId===t.id&&unresolved(i)))fail("AUTO_NOT_AVAILABLE");
@@ -137,7 +137,7 @@ function invalidate(s,ix,c){
  if(["policy_set","folder_update","folder_remove","project_link"].includes(c.type)){
    for(const r of a.runs)stop(r,"POLICY_CHANGED");return;
  }
- if(["thread_update","continuation_link"].includes(c.type)){
+ if(["thread_update","continuation_link","native_transfer_prepare","native_transfer_link"].includes(c.type)){
    for(const r of a.runs)if(r.threadId===(c.threadId??c.id))stop(r,"SOURCE_CHANGED");return;
  }
  if(["override","chat_settings","unavailable","reclassify"].includes(c.type)){

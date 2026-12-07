@@ -297,7 +297,7 @@ test("массовый проход: дозагрузка проверенног
 
 test("массовый проход: причины пропусков различаются, сетевой сбой не раскрывает исходное исключение",async t=>{
   const f=fixture(t,{fetch:async route=>{
-    if(route==="/conversation/chat-0")return response(conversation("chat-0",projectId,{is_read_only:true}));
+    if(route==="/conversation/chat-0")return response(conversation("chat-0",projectId,{is_read_only:true,async_status:3}));
     if(route==="/conversation/chat-1/stream_status")return response({status:"IS_STREAMING"});
     if(route==="/conversation/chat-2/stream_status")return response({status:"unknown"});
     if(route==="/conversation/chat-3/stream_status")return response({},404);
@@ -305,7 +305,10 @@ test("массовый проход: причины пропусков разл�
   }});
   await f.call("syncStart");
   const s=await f.until(v=>!v.running&&v.state==="paused");
-  assert.deepEqual(s.skipReasons,{INELIGIBLE_READ_ONLY:1,STREAMING_ACTIVE:1,STREAM_STATUS_UNKNOWN:1,STREAM_STATUS_UNAVAILABLE:1});
+  assert.deepEqual(s.skipReasons,{STREAMING_ACTIVE:1,STREAM_STATUS_UNKNOWN:1,STREAM_STATUS_UNAVAILABLE:1});
+  assert.equal(s.saved,1);
+  assert.equal(f.fileStore.viewerSnapshot(identity,hash("chat-0")).payload.is_read_only,true);
+  assert.equal(f.fileStore.viewerSnapshot(identity,hash("chat-0")).payload.async_status,3);
   assert.equal(s.processed,4);
   assert.equal(s.lastError,"FETCH_FAILED");
   assert.equal(s.errorStage,"DETAIL");

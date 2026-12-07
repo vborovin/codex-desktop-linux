@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const {openArchive}=require("./archive.js");
+const {acquireStoreLock}=require("./store-lock.js");
 
 const MAX_JOBS = 256, MAX_EVENTS = 512, MAX_RETIRED = 1024, MAX_BYTES = 1024 * 1024;
 const RETIRABLE = new Set(["succeeded", "failed", "cancelled"]);
@@ -111,7 +112,7 @@ function writeState(dir,file,owner,data,archive) {
 }
 
 // root предоставляется доверенным владельцем, principal не поступает из запроса.
-// Один писатель на аккаунт. Оставшийся после аварии lock не снимается автоматически.
+// Один писатель на аккаунт. Ядро освобождает flock при закрытии дескриптора.
 function openJobs({root,principal,authorize,execute,clock=Date.now,archiveBytes}={}) {
   if(process.platform!=="linux"||typeof root!=="string"||!path.isAbsolute(root)||
       !principal||!key(principal.accountId)||!key(principal.userId)||typeof authorize!=="function"||typeof execute!=="function")
@@ -121,8 +122,7 @@ function openJobs({root,principal,authorize,execute,clock=Date.now,archiveBytes}
   privateDir(root);
   const dir=path.join(root,owner);privateDir(dir,true);
   const file=path.join(dir,"jobs.json"), lock=path.join(dir,".writer.lock");
-  let lockFd;
-  try{lockFd=fs.openSync(lock,"wx",0o600);}catch(e){if(e.code==="EEXIST")fail("JOB_STORE_BUSY");throw e;}
+  const releaseLock=acquireStoreLock(lock,fail,"JOB_STORE_BUSY","JOB_STORE_UNAVAILABLE");
   let data,archive,poisoned=false,closed=false,closing=false,active=null,controller=null,closePromise;
   function usable(){if(poisoned||closed||closing)fail("JOB_STORE_UNAVAILABLE");}
   function event(next,j,type){
@@ -155,7 +155,7 @@ function openJobs({root,principal,authorize,execute,clock=Date.now,archiveBytes}
       j.state="unknown";j.error="OUTCOME_UNKNOWN";event(next,j,"unknown");
     }
     commit(next);
-  }catch(error){fs.closeSync(lockFd);fs.unlinkSync(lock);throw error;}
+  }catch(error){releaseLock();throw error;}
 
   function submit({idempotencyKey,method,params}={}){
     usable();if(!key(idempotencyKey))fail("INVALID_JOB");
@@ -255,7 +255,7 @@ function openJobs({root,principal,authorize,execute,clock=Date.now,archiveBytes}
     if(closePromise)return closePromise;
     closing=true;controller?.abort();
     closePromise=(async()=>{
-      try{await active;}finally{closed=true;fs.closeSync(lockFd);fs.unlinkSync(lock);}
+      try{await active;}finally{closed=true;releaseLock();}
     })();return closePromise;
   }
   return Object.freeze({ownerKey:owner,submit,status,lookupKey,list,events,cancel,runNext,archiveCompleted,history,storage,close});

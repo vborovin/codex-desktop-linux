@@ -35,6 +35,18 @@ test("счетчики независимы от фильтра статуса, 
   assert.equal(x.total,1);assert.equal(x.counters.total,3);
   assert.equal(f.call("page",{...filter,allProjects:false,projectId:"g-p-project"}).result.total,1);
 });
+test("рабочие потоки отделены от непривязанных бесед, включая счетчики и пагинацию",()=>{
+  const f=fixture();f.tx(ingest(projection("one")),ingest(projection("two","needs_build","g-p-project")));
+  const initial=f.call("page",{...filter,kind:"thread"}).result;
+  assert.equal(initial.total,0);assert.equal(initial.counters.total,0);
+  assert.equal(f.call("page",{...filter,kind:"chat"}).result.total,2);
+  assert.equal(f.call("threadCreate",{revision:1,title:"CORE",folderId:null,conversationRef:key("two"),conversationRevision:0}).ok,true);
+  const active=f.call("page",{...filter,kind:"thread"}).result;
+  assert.equal(active.total,1);assert.equal(active.counters.attention,1);assert.equal(active.items[0].title,"CORE");
+  assert.equal(f.call("page",{...filter,kind:"chat"}).result.items[0].conversationId,"one");
+  assert.equal(f.call("page",{...filter,kind:"wrong"}).code,"INVALID_PAGE");
+  assert.equal(f.call("page",filter).result.total,2);
+});
 test("вложенные папки, связь проекта, локальный поток и обратимое скрытие",()=>{
   const f=fixture();f.tx(ingest(projection("chat","continue","g-p-project")));
   assert.equal(f.call("folderCreate",{revision:1,parentId:null,name:"Работа"}).ok,true);
@@ -128,4 +140,22 @@ test("W08 dashboard: настройки и пауза доступны, arm/fini
  assert.equal(f.call("autoPause",{revision:v.revision,paused:false}).code,"REVISION_CONFLICT");
  assert.equal(f.call("autoView",{threadId:id}).result.config.enabled,true);
  for(const a of ["auto_arm_simulation","auto_consider_simulation","auto_finish_simulation","send"])assert.equal(f.call(a,{}).code,"INVALID_COMMAND");
+});
+
+test("проектный needs_build: ручной preview и быстрая отправка используют один шаблон",()=>{
+  const f=fixture(),projectId="g-p-sma",p=projection("build","needs_build",projectId),other=projection("other","needs_build","g-p-other");
+  f.tx(ingest(p),ingest(other));
+  assert.equal(f.call("threadCreate",{revision:1,title:"CORE",folderId:null,conversationRef:key("build"),conversationRevision:0}).ok,true);
+  assert.equal(f.call("threadCreate",{revision:2,title:"OTHER",folderId:null,conversationRef:key("other"),conversationRevision:0}).ok,true);
+  const own={statuses:[],templates:[{status:"needs_build",text:"Собирай {{thread.title}}"}],automationDisabled:false,maxContinuations:null};
+  assert.equal(f.call("policySet",{revision:3,scope:"project",id:projectId,policy:own}).ok,true);
+  const rows=f.call("page",{...filter,kind:"thread"}).result.items;
+  const r=rows.find(x=>x.projectId===projectId),o=rows.find(x=>x.projectId!==projectId);
+  assert.deepEqual(r.quickAction,{status:"needs_build",template:"Собирай CORE",requiresDecision:true});
+  assert.equal(o.quickAction.template,"Разрешаю сборку");
+  const v=f.call("preview",{revision:4,kind:"thread",id:r.id,answerKey:r.answerKey}).result;
+  assert.equal(v.template,r.quickAction.template);assert.equal(v.requiresDecision,true);assert.equal(v.actionable,false);
+  assert.equal(f.call("policyGet",{scope:"project",id:projectId}).result.own.templates[0].text,own.templates[0].text);
+  assert.equal(f.call("policySet",{revision:4,scope:"project",id:projectId,policy:null}).ok,true);
+  assert.equal(f.call("page",{...filter,kind:"thread"}).result.items.find(x=>x.id===r.id).quickAction.template,"Разрешаю сборку");
 });

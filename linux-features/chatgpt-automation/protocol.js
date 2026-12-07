@@ -23,10 +23,24 @@ const CODES = new Set(["INVALID_REQUEST", "UNSUPPORTED_VERSION", "UNAUTHORIZED",
   "INVALID_WORKFLOW", "WORKFLOW_LIMIT", "INVALID_WORKFLOW_CONFIG", "WORKFLOW_EXISTS", "WORKFLOW_IN_USE",
   "WORKFLOW_NOT_FOUND", "RUN_NOT_FOUND", "WORKFLOW_DEFINITION_CHANGED", "WORKFLOW_DEFINITIONS_REQUIRED",
   "WORKFLOW_STORE_FULL", "WORKFLOW_BUSY", "WORKFLOW_PAUSED", "WORKFLOW_UNAVAILABLE", "WORKFLOW_SLOT_CONFLICT",
-  "INVALID_TRIGGER", "INVALID_APPROVAL", "APPROVAL_NOT_PENDING", "CALENDAR_SEARCH_LIMIT", "INVALID_CLOCK", "ARCHIVE_FULL", "ARCHIVE_REQUIRED", "ARCHIVE_UNAVAILABLE", "INVALID_ARCHIVE", "INVALID_RETENTION", "RUN_RETIRED"]);
+  "INVALID_TRIGGER", "INVALID_APPROVAL", "APPROVAL_NOT_PENDING", "CALENDAR_SEARCH_LIMIT", "INVALID_CLOCK", "ARCHIVE_FULL", "ARCHIVE_REQUIRED", "ARCHIVE_UNAVAILABLE", "INVALID_ARCHIVE", "INVALID_RETENTION", "RUN_RETIRED",
+  "JOB_STORE_BUSY", "EVENT_STORE_BUSY", "EVENT_STORE_UNAVAILABLE", "LEGACY_SCHEDULER_BUSY", "LEGACY_STORE_LOCK",
+  "INVALID_JOB_STORE", "INVALID_WORKFLOW_STORE", "INVALID_EVENT_STORE", "STORAGE_ACCESS_DENIED", "STORAGE_FULL", "STORAGE_READ_ONLY"]);
 
 function errorCode(error) {
   return error instanceof BridgeError && CODES.has(error.code) ? error.code : "INTERNAL_ERROR";
+}
+// Только startup локальных хранилищ: доменные ошибки и errno не
+// являются BridgeError. Не передаем произвольные сообщения или пути.
+function storageStartupCode(error){
+  if(error instanceof BridgeError)return errorCode(error);
+  if(["JOB_STORE_BUSY","EVENT_STORE_BUSY","WORKFLOW_BUSY","LEGACY_SCHEDULER_BUSY","LEGACY_STORE_LOCK","INVALID_JOB_STORE",
+    "INVALID_WORKFLOW_STORE","INVALID_EVENT_STORE","JOB_STORE_UNAVAILABLE","EVENT_STORE_UNAVAILABLE",
+    "WORKFLOW_UNAVAILABLE","ARCHIVE_UNAVAILABLE","ARCHIVE_REQUIRED","INVALID_ARCHIVE","ARCHIVE_FULL"].includes(error?.code))return error.code;
+  if(["EACCES","EPERM"].includes(error?.code))return "STORAGE_ACCESS_DENIED";
+  if(["ENOSPC","EDQUOT"].includes(error?.code))return "STORAGE_FULL";
+  if(error?.code==="EROFS")return "STORAGE_READ_ONLY";
+  return "INTERNAL_ERROR";
 }
 
 function authenticate(expected, actual) {
@@ -156,5 +170,5 @@ function encodeResponse(id, result, error) {
   return text;
 }
 
-module.exports = { VERSION, MAX_REQUEST, MAX_RESPONSE, BridgeError, errorCode,
+module.exports = { storageStartupCode, VERSION, MAX_REQUEST, MAX_RESPONSE, BridgeError, errorCode,
   parseRequest, createDispatcher, encodeResponse };
